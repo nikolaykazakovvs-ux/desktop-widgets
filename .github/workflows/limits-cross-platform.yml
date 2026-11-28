@@ -53,10 +53,12 @@ jobs:
         run: python -m pip install --disable-pip-version-check -r telemetry/tests/requirements.txt
       - name: Restore .NET dependencies
         run: dotnet restore xplat/Limits.Tests/Limits.Tests.csproj --verbosity normal
+      - name: Compile native tests
+        run: dotnet build xplat/Limits.Tests/Limits.Tests.csproj --no-restore -c Release --disable-build-servers -m:1
       - name: Run native .NET tests
         env:
           XPLAT_CONTRACT_OUT: ${{ runner.temp }}/limits-contract
-        run: dotnet run --no-restore --project xplat/Limits.Tests -c Release
+        run: dotnet xplat/Limits.Tests/bin/Release/net10.0/DesktopWidgets.Limits.Tests.dll -longRunning 10
       - name: Validate snapshots from tests
         run: python xplat/scripts/validate_contract.py "${{ runner.temp }}/limits-contract"
 
