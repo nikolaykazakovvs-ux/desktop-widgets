@@ -6,9 +6,11 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using DesktopWidgets.Limits.Core;
 using DesktopWidgets.Limits.Platform;
 using CoreRect = DesktopWidgets.Limits.Core.Rect;
@@ -172,6 +174,8 @@ namespace DesktopWidgets.Limits.App
                     app.ToggleCard();
                     Check("preview_without_desktop", !card.IsVisible && app.CheckPreviewIndependence(), null);
                     app.ToggleCard();
+                    if (o.FixtureUsage != null)
+                        Check("preview_forgets_disabled_provider", app.CheckFixturePreviewReset(o.SelfTestDir), null);
                 }
 
                 await Task.Delay(500);
@@ -229,6 +233,42 @@ namespace DesktopWidgets.Limits.App
             report["elapsed_s"] = Math.Round(total.Elapsed.TotalSeconds, 1);
             File.WriteAllText(Path.Combine(o.SelfTestDir, "report.json"), Json.Serialize(report, true));
             Dispatcher.UIThread.Post(() => desktop.Shutdown(ExitCode));
+        }
+    }
+
+    public sealed partial class App
+    {
+        internal bool CheckFixturePreviewReset(string testDirectory)
+        {
+            const string provider = "claude";
+            var original = State;
+            bool ShowsQuota() => previewCard.GetVisualDescendants().OfType<TextBlock>()
+                .Any(text => text.IsEffectivelyVisible && text.Text?.EndsWith('%') == true);
+            bool SetEnabled(bool enabled) => State.TryApplySettings(State.Theme, State.BackgroundOpacity, State.Scale,
+                State.Compact, State.RefreshSeconds, new Dictionary<string, ProviderPreferences>
+                { [provider] = new(enabled, true, null, null, null) });
+            try
+            {
+                ShowPreview(previewAnchor);
+                if (!ShowsQuota()) return false;
+                DismissPreview(true);
+                State = new StateStore(Path.Combine(testDirectory, "preview-reset-profile"));
+                if (!SetEnabled(false)) return false;
+                ApplySettings();
+                if (!SetEnabled(true)) return false;
+                // Install the new configuration without starting its next fixture poll yet.
+                Controller.ApplySettings(State);
+                ApplySettings();
+                ShowPreview(previewAnchor);
+                return Controller.Last(provider) == null && !ShowsQuota();
+            }
+            finally
+            {
+                DismissPreview(true);
+                State = original;
+                ApplySettings();
+                _ = Controller.RefreshAsync();
+            }
         }
     }
 }

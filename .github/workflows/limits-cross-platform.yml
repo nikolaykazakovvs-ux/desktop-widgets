@@ -51,10 +51,12 @@ jobs:
           python-version: '3.12'
       - name: Install contract validator
         run: python -m pip install --disable-pip-version-check -r telemetry/tests/requirements.txt
+      - name: Restore .NET dependencies
+        run: dotnet restore xplat/Limits.Tests/Limits.Tests.csproj --verbosity normal
       - name: Run native .NET tests
         env:
           XPLAT_CONTRACT_OUT: ${{ runner.temp }}/limits-contract
-        run: dotnet run --project xplat/Limits.Tests -c Release
+        run: dotnet run --no-restore --project xplat/Limits.Tests -c Release
       - name: Validate snapshots from tests
         run: python xplat/scripts/validate_contract.py "${{ runner.temp }}/limits-contract"
 
@@ -108,7 +110,7 @@ jobs:
           result = pathlib.Path(sys.argv[1])
           report = json.loads((result / "report.json").read_text(encoding="utf-8"))
           checks = report["checks"]
-          required = {"cli_collect_claude", "window_visible", "tray_created", "tray_toggle_card", "preview_with_desktop", "preview_without_desktop", "telemetry_published"}
+          required = {"cli_collect_claude", "window_visible", "tray_created", "tray_toggle_card", "preview_with_desktop", "preview_without_desktop", "preview_forgets_disabled_provider", "telemetry_published"}
           assert required <= {item["name"] for item in checks}
           assert all(item["pass"] for item in checks), report
           assert not report.get("exception"), report

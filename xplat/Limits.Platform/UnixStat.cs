@@ -28,7 +28,8 @@ namespace DesktopWidgets.Limits.Platform
             if (OperatingSystem.IsWindows()) return;
             IntPtr lib = NativeLibrary.Load(OperatingSystem.IsMacOS() ? "/usr/lib/libSystem.B.dylib" : "libc.so.6");
             geteuid = (delegate* unmanaged<uint>)NativeLibrary.GetExport(lib, "geteuid");
-            var arch = RuntimeInformation.OSArchitecture;
+            // Native calls use the process ABI, including Intel binaries running under Rosetta.
+            var arch = RuntimeInformation.ProcessArchitecture;
             if (OperatingSystem.IsMacOS())
             {
                 // struct stat (64-bit inode): dev_t(4) mode_t(2) nlink_t(2) ino_t(8) uid_t(4)

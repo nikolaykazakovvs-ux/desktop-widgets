@@ -26,7 +26,7 @@
     <ItemGroup>
       <_RuntimeNotice Include="%(ResolvedRuntimePack.PackageDirectory)/LICENSE.TXT;%(ResolvedRuntimePack.PackageDirectory)/THIRD-PARTY-NOTICES.TXT" />
     </ItemGroup>
-    <Copy SourceFiles="@(_RuntimeNotice)" DestinationFolder="$(PublishDir)/Notices/dotnet" />
+    <Copy SourceFiles="%(_RuntimeNotice.Identity)" Condition="Exists('%(_RuntimeNotice.Identity)')" DestinationFolder="$(PublishDir)/Notices/dotnet" />
     <Copy SourceFiles="$(MSBuildThisFileDirectory)../packaging/ThirdPartyNotices.txt;$(MSBuildThisFileDirectory)../../LICENSE" DestinationFolder="$(PublishDir)/Notices" />
   </Target>
 </Project>

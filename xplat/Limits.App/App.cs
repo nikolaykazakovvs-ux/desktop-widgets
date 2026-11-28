@@ -153,7 +153,7 @@ namespace DesktopWidgets.Limits.App
             Card.SetProviders(services);
             foreach (var service in services)
                 if (Controller.Last(service.Id) is { } snapshot) Card.Render(snapshot);
-            if (previewCard?.IsVisible == true) UpdatePreviewProviders(services);
+            if (previewCard != null) UpdatePreviewProviders(services);
             if (Card.Topmost != State.Topmost) Card.SetTopmost(State.Topmost);
             SyncTray();
             ApplyAppearance();
