@@ -1,7 +1,5 @@
 using System;
-using System.Collections.Generic;
-using System.Globalization;
-using System.Linq;
+using DesktopWidgets.Limits.Providers;
 
 namespace LimitsWidget
 {
@@ -25,60 +23,31 @@ namespace LimitsWidget
                     return ProviderUtil.Fail(snap, SvcStatus.NoData, "нет CLI", "Antigravity CLI не найден — установите его или укажите путь в config.json.", Placeholders());
                 // Лимит в 1 процесс: agy отвечает на /usage сам, а фоновый апдейтер (вспышка окна терминала
                 // от `agy --version`) и MCP-серверы через npx запуститься не могут.
-                var r = Cli.Run(exe, "-p \"/usage\" --output-format json", ctx.Svc.TimeoutSeconds * 1000, ctx.Svc.MaxProcesses);
+                var r = Cli.Run(exe, "-p \"" + AntigravityUsage.UsageCommand + "\" --output-format json", ctx.Svc.TimeoutSeconds * 1000, ctx.Svc.MaxProcesses);
                 if (!r.Ok)
                     return ProviderUtil.FailTech(snap, SvcStatus.Error, "ошибка", "agy /usage: " + r.Describe(), Placeholders());
                 text = r.StdOut;
             }
 
-            var root = Json.TryParse(text);
-            var groups = Json.Arr(Json.Get(root, "command.data.groups"));
-            if (groups != null)
+            var receivedAt = ctx.UtcNow();
+            var usage = AntigravityUsage.Parse(text);
+            foreach (var window in usage.Windows)
             {
-                foreach (var g in groups)
-                {
-                    string group = Json.Str(Json.Get(g, "name")) ?? "Модели";
-                    string groupTip = Json.Str(Json.Get(g, "description"));
-                    var buckets = Json.Arr(Json.Get(g, "buckets"));
-                    if (buckets == null) continue;
-                    foreach (var b in buckets.OrderBy(x => WindowOrder(Json.Str(Json.Get(x, "window")))))
-                    {
-                        // proto3 опускает нулевые значения: нет remaining_fraction -> квота исчерпана
-                        double remaining = Json.Num(Json.Get(b, "remaining_fraction")) ?? 0;
-                        var bar = MakeBar(group, Json.Str(Json.Get(b, "window")), remaining,
-                            Json.Time(Json.Get(b, "reset_time")), groupTip);
-                        ProviderUtil.MarkIdle(bar, ctx.Now, WindowMinutes(Json.Str(Json.Get(b, "window"))));
-                        if (Json.Bool(Json.Get(b, "disabled")) == true) bar.Note = "отключено";
-                        snap.Bars.Add(bar);
-                    }
-                }
-            }
-            else
-            {
-                // запасной разбор табличного ответа: группа \t окно \t 100% \t ISO-время
-                string response = Json.Str(Json.Get(root, "response")) ?? text;
-                foreach (var line in response.Split('\n'))
-                {
-                    var f = line.Split('\t');
-                    if (f.Length < 4) continue;
-                    double pct;
-                    if (!double.TryParse(f[2].Trim().TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out pct)) continue;
-                    string window = f[1].IndexOf("five", StringComparison.OrdinalIgnoreCase) >= 0 ? "5h"
-                        : f[1].IndexOf("week", StringComparison.OrdinalIgnoreCase) >= 0 ? "weekly" : f[1].Trim();
-                    var bar = MakeBar(f[0].Trim(), window, pct / 100.0, Json.Time(f[3].Trim()), null);
-                    ProviderUtil.MarkIdle(bar, ctx.Now, WindowMinutes(window));
-                    snap.Bars.Add(bar);
-                }
+                var bar = MakeBar(window);
+                ProviderUtil.MarkIdle(bar, ctx.Now, window.Quota.DurationMinutes);
+                if (window.Disabled) bar.Note = "отключено";
+                snap.Bars.Add(bar);
             }
 
             if (snap.Bars.Count == 0)
             {
-                string hint = Cli.FirstLine(Json.Str(Json.Get(root, "response")) ?? text);
-                return ProviderUtil.FailTech(snap, SvcStatus.Error, "ошибка",
-                    "agy /usage не вернул квот" + (hint != null ? ": " + hint : ""), Placeholders());
+                if (AntigravityUsage.LoginRequired(text, null))
+                    return ProviderUtil.Fail(snap, SvcStatus.NoData, "нужен вход", "Войдите в Antigravity CLI с аккаунтом Google.", Placeholders());
+                return ProviderUtil.FailTech(snap, SvcStatus.Error, "ошибка", "agy /usage не вернул квот", Placeholders());
             }
-            // время квот — завершение запроса квот; кредиты догружаются отдельно и время квот не сдвигают
-            ProviderUtil.MarkFresh(snap, ctx, fixture);
+            // Таблица старых версий содержит проценты, но не подтверждает новое измерение.
+            snap.ObservationTimeUnknown = !usage.ConfirmedRefresh || !snap.Bars.Exists(b => b.Used.HasValue);
+            ProviderUtil.MarkFresh(snap, ctx, fixture, receivedAt);
             ctx.PublishCore(snap);
             AddCredits(snap, ctx, fixture);
             return snap;
@@ -121,7 +90,7 @@ namespace LimitsWidget
         {
             double? remaining;
             string text = ProviderUtil.Fixture(ctx, "antigravity-credits.json");
-            if (text != null) remaining = ParseCredits(text);
+            if (text != null) remaining = AntigravityUsage.ParseCredits(text);
             else
             {
                 if (fixture) return;
@@ -130,13 +99,13 @@ namespace LimitsWidget
                 bool cached;
                 remaining = Credits.Get(ctx.UtcNow(), () =>
                 {
-                    var r = Cli.Run(exe, "-p \"/credits\" --output-format json", Math.Min(CreditsCache.TimeoutMs, ctx.Svc.TimeoutSeconds * 1000), ctx.Svc.MaxProcesses);
+                    var r = Cli.Run(exe, "-p \"" + AntigravityUsage.CreditsCommand + "\" --output-format json", Math.Min(CreditsCache.TimeoutMs, ctx.Svc.TimeoutSeconds * 1000), ctx.Svc.MaxProcesses);
                     if (!r.Ok)
                     {
-                        Log.Write("agy /credits: " + r.Describe());
+                        Log.Write("agy /credits: " + (r.StartError != null ? "не запустился" : r.TimedOut ? "не ответил вовремя" : "код " + r.ExitCode));
                         return null;
                     }
-                    return ParseCredits(r.StdOut);
+                    return AntigravityUsage.ParseCredits(r.StdOut);
                 }, out cached);
             }
             if (!remaining.HasValue || remaining.Value <= 0) return;
@@ -149,46 +118,23 @@ namespace LimitsWidget
             snap.Extras.Add(e);
         }
 
-        static double? ParseCredits(string text)
+        static LimitBar MakeBar(AntigravityWindow window)
         {
-            double? v = Json.Num(Json.Get(Json.TryParse(text), "command.data.remaining_credits"));
-            if (v.HasValue && (double.IsNaN(v.Value) || double.IsInfinity(v.Value))) return null;
-            return v;
-        }
-
-        static double? WindowMinutes(string window)
-        {
-            return window == "5h" ? 300 : window == "daily" ? 1440 : window == "weekly" ? 10080 : (double?)null;
-        }
-
-        static int WindowOrder(string window)
-        {
-            return window == "5h" ? 0 : window == "daily" ? 1 : window == "weekly" ? 2 : 3;
-        }
-
-        static LimitBar MakeBar(string group, string window, double remaining, DateTime? reset, string tip)
-        {
+            var quota = window.Quota;
             var bar = new LimitBar();
-            string g = ShortGroup(group);
-            switch (window)
+            string group = quota.PoolId == "subscription.gemini" ? "Gemini" : quota.PoolId == "subscription.claude_gpt" ? "Claude и GPT" : quota.Name;
+            switch (quota.WindowId)
             {
-                case "5h": bar.Chip = "5" + Fmt.Nbsp + "ч"; bar.Label = g + " · окно 5 часов"; break;
-                case "daily": bar.Chip = "24" + Fmt.Nbsp + "ч"; bar.Label = g + " · сутки"; break;
-                case "weekly": bar.Chip = "7" + Fmt.Nbsp + "д"; bar.Label = g + " · неделя"; break;
-                default: bar.Chip = window ?? "?"; bar.Label = g; break;
+                case "five_hour": bar.Chip = "5" + Fmt.Nbsp + "ч"; bar.Label = group + " · окно 5 часов"; break;
+                case "daily": bar.Chip = "24" + Fmt.Nbsp + "ч"; bar.Label = group + " · сутки"; break;
+                case "seven_day": bar.Chip = "7" + Fmt.Nbsp + "д"; bar.Label = group + " · неделя"; break;
+                default: bar.Chip = window.WindowName ?? "?"; bar.Label = group; break;
             }
-            bar.Quota = QuotaObservation.Create("antigravity", group.Equals("Gemini Models", StringComparison.OrdinalIgnoreCase) ? "subscription.gemini" : group.Equals("Claude and GPT models", StringComparison.OrdinalIgnoreCase) ? "subscription.claude_gpt" : null, window == "5h" ? "five_hour" : window == "weekly" ? "seven_day" : window == "daily" ? "daily" : null, WindowMinutes(window).HasValue ? (long?)(WindowMinutes(window).Value * 60) : null, (1 - remaining) * 100, reset);
-            bar.Used = double.IsNaN(remaining) || double.IsInfinity(remaining) ? (double?)null : Math.Max(0, Math.Min(1, 1 - remaining)) * 100;
-            bar.ResetsAt = reset;
-            bar.Tip = tip;
+            bar.Quota = QuotaObservation.Create("antigravity", quota.PoolId, quota.WindowId, quota.DurationSeconds, quota.UsedPercent, quota.ResetsAt);
+            bar.Used = quota.UsedPercent;
+            bar.ResetsAt = quota.ResetsAt;
+            bar.Tip = window.Description;
             return bar;
-        }
-
-        static string ShortGroup(string group)
-        {
-            if (group.Equals("Gemini Models", StringComparison.OrdinalIgnoreCase)) return "Gemini";
-            if (group.Equals("Claude and GPT models", StringComparison.OrdinalIgnoreCase)) return "Claude и GPT";
-            return group;
         }
 
         static LimitBar[] Placeholders()

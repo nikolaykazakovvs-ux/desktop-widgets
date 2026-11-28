@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using DesktopWidgets.Limits.Core;
 using DesktopWidgets.Limits.Core.Claude;
+using DesktopWidgets.Limits.Providers;
 using Xunit;
 
 namespace DesktopWidgets.Limits.Tests
@@ -97,6 +98,23 @@ namespace DesktopWidgets.Limits.Tests
             Assert.All(s.Bars, b => Assert.NotNull(b.Quota.MeasuredAt));
             long old = DateTimeOffset.UtcNow.AddHours(-3).ToUnixTimeMilliseconds();
             Assert.False(ClaudeParser.FillFromDesktopHistory(new ServiceSnapshot(), "{\"samples\":[{\"t\":" + old + ",\"u\":{\"fh\":10}}]}", DateTime.Now));
+            long future = DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds();
+            Assert.False(ClaudeParser.FillFromDesktopHistory(new ServiceSnapshot(), "{\"samples\":[{\"t\":" + future + ",\"u\":{\"fh\":10}}]}", DateTime.Now));
+        }
+    }
+
+    public class CodexUsageTests
+    {
+        [Fact]
+        public void MissingLimitIdUsesTheMapKeyAndOnlyExportsKnownPools()
+        {
+            var result = Json.Parse("""
+                {"rateLimitsByLimitId":{"codex":{"primary":{"windowDurationMins":10080,"usedPercent":12}},
+                  "gpt-reserve":{"primary":{"windowDurationMins":300,"usedPercent":2}},
+                  "new-pool":{"primary":{"windowDurationMins":300,"usedPercent":1}}}}
+                """);
+            var windows = CodexUsage.Parse(result, new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc)).Windows;
+            Assert.Equal(new[] { "subscription.general", "subscription.reserve", null }, windows.Select(w => w.PoolId));
         }
     }
 
@@ -165,7 +183,27 @@ namespace DesktopWidgets.Limits.Tests
             }
             string empty = QuotasProjection.Serialize(new[] { Json.Serialize(QuotasProjection.EmptyProvider("claude"), false) }, 300000, "fixture", DateTime.UtcNow);
             File.WriteAllText(Path.Combine(dir, "case-unavailable.json"), empty);
-            Assert.Equal(4, Directory.GetFiles(dir, "case-*.json").Length);
+
+            var at = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            var kimi = new ServiceSnapshot { Id = "kimi", Status = SvcStatus.Ok, LastAttemptAt = at };
+            var antigravity = new ServiceSnapshot { Id = "antigravity", Status = SvcStatus.Ok, LastAttemptAt = at.AddSeconds(1) };
+            void AddWindow(ServiceSnapshot snap, string pool, string window, double used)
+            {
+                var quota = QuotaObservation.Create(snap.Id, pool, window, null, used, at.AddHours(3));
+                quota.MeasuredAt = snap.LastAttemptAt;
+                snap.Bars.Add(new LimitBar { Quota = quota, Used = used });
+            }
+            AddWindow(kimi, "subscription.code", "five_hour", 24);
+            AddWindow(kimi, "subscription.shared", "month", 35);
+            AddWindow(antigravity, "subscription.gemini", "five_hour", 60);
+            AddWindow(antigravity, "subscription.claude_gpt", "seven_day", 0);
+            antigravity.Extras.Add(new ExtraItem { Label = "wallet-canary", Value = "0" });
+            var fourProviders = new[] { QuotasProjection.ProjectProvider(kimi), QuotasProjection.ProjectProvider(antigravity),
+                QuotasProjection.EmptyProvider("claude"), QuotasProjection.EmptyProvider("codex") };
+            string mixed = QuotasProjection.Serialize(fourProviders.Select(p => Json.Serialize(p, false)).ToArray(), 300000, "fixture", at.AddSeconds(2));
+            Assert.DoesNotContain("wallet-canary", mixed);
+            File.WriteAllText(Path.Combine(dir, "case-four-providers.json"), mixed);
+            Assert.Equal(5, Directory.GetFiles(dir, "case-*.json").Length);
         }
     }
 

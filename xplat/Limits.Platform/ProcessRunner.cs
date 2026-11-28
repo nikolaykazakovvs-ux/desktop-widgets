@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using DesktopWidgets.Limits.Core;
@@ -94,9 +95,42 @@ namespace DesktopWidgets.Limits.Platform
                     found = names.Select(n => Path.Combine(dir, n)).FirstOrDefault(IsExecutable);
                     if (found != null) break;
                 }
+                if (found == null && OperatingSystem.IsMacOS() && name == "codex")
+                {
+                    var apps = new[] { Path.Combine(Os.Home, "Applications"), "/Applications" };
+                    var bundles = new[] { "Codex.app/Contents/Resources/codex", "ChatGPT.app/Contents/Resources/codex-cli/bin/codex" };
+                    found = apps.SelectMany(dir => bundles.Select(bundle => Path.Combine(dir, bundle))).FirstOrDefault(IsExecutable);
+                }
+                if (OperatingSystem.IsWindows() && name == "codex")
+                    found = WindowsCodex(found);
                 resolved[name] = (found, DateTime.UtcNow);
                 return found;
             }
+        }
+
+        static string WindowsCodex(string launcher)
+        {
+            if (launcher != null)
+            {
+                if (Path.GetExtension(launcher).Equals(".exe", StringComparison.OrdinalIgnoreCase)) return launcher;
+                string arch = RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "arm64" : "x64";
+                string triplet = arch == "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
+                string package = Path.Combine(Path.GetDirectoryName(launcher), "node_modules", "@openai", "codex");
+                var roots = new[] { Path.Combine(package, "node_modules", "@openai", "codex-win32-" + arch), package };
+                return roots.SelectMany(root => new[] { "bin", "codex" }
+                    .Select(bin => Path.Combine(root, "vendor", triplet, bin, "codex.exe"))).FirstOrDefault(File.Exists) ?? launcher;
+            }
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OpenAI", "Codex", "bin");
+            if (!Directory.Exists(dir)) return null;
+            try
+            {
+                var search = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint, MaxRecursionDepth = 4 };
+                return new DirectoryInfo(dir).EnumerateFiles("codex.exe", search).OrderByDescending(file => file.LastWriteTimeUtc)
+                    .Select(file => file.FullName).FirstOrDefault();
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
         }
 
         ProcessStartInfo StartInfo(CliRequest req, bool stdin)
@@ -106,11 +140,14 @@ namespace DesktopWidgets.Limits.Platform
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = stdin,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
-                WorkingDirectory = Os.Home
+                WorkingDirectory = req.WorkingDirectory ?? Os.Home
             };
-            foreach (var a in req.Args) psi.ArgumentList.Add(a);
+            if (OperatingSystem.IsWindows()) WindowsCliLogin.SetCommand(psi, req.Exe, req.Args);
+            else foreach (var a in req.Args) psi.ArgumentList.Add(a);
             foreach (var k in psi.Environment.Keys.ToArray())
                 if (req.DropEnvPrefixes.Any(p => k.StartsWith(p, StringComparison.OrdinalIgnoreCase))) psi.Environment.Remove(k);
+            if (!OperatingSystem.IsWindows() && !psi.Environment.ContainsKey("USER"))
+                psi.Environment["USER"] = Environment.UserName;
             var path = new List<string> { Path.GetDirectoryName(req.Exe) };
             path.AddRange(SearchDirectories());
             psi.Environment["PATH"] = string.Join(Path.PathSeparator, path.Distinct());
@@ -146,7 +183,7 @@ namespace DesktopWidgets.Limits.Platform
             return res;
         }
 
-        public ICliSession Start(CliRequest req) => new Session(Process.Start(StartInfo(req, true)));
+        public ICliSession Start(CliRequest req) => new Session(Process.Start(StartInfo(req, true)), req.TerminateOnDispose);
 
         public static void KillTree(Process p)
         {
@@ -157,12 +194,14 @@ namespace DesktopWidgets.Limits.Platform
         sealed class Session : ICliSession
         {
             readonly Process p;
+            readonly bool terminateOnDispose;
             readonly BlockingCollection<string> lines = new BlockingCollection<string>();
             readonly System.Threading.Tasks.Task<string> stderr;
 
-            public Session(Process p)
+            public Session(Process p, bool terminateOnDispose)
             {
                 this.p = p;
+                this.terminateOnDispose = terminateOnDispose;
                 stderr = p.StandardError.ReadToEndAsync();
                 new Thread(() =>
                 {
@@ -197,6 +236,7 @@ namespace DesktopWidgets.Limits.Platform
 
             public void Dispose()
             {
+                if (terminateOnDispose) KillTree(p);
                 try { p.StandardInput.Close(); } catch { }
                 try { if (!p.WaitForExit(3000)) KillTree(p); } catch { }
                 p.Dispose();

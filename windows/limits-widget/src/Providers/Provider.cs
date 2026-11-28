@@ -76,9 +76,9 @@ namespace LimitsWidget
             return snap;
         }
 
-        public static void MarkFresh(ServiceSnapshot snap, ProviderContext ctx, bool fixture)
+        public static void MarkFresh(ServiceSnapshot snap, ProviderContext ctx, bool fixture, DateTime? observedAt = null)
         {
-            var completed = ctx.UtcNow();
+            var completed = observedAt ?? ctx.UtcNow();
             snap.DataTime = snap.ObservationTimeUnknown ? (DateTime?)null : completed;
             foreach (var bar in snap.Bars)
                 if (bar.Quota != null && !snap.ObservationTimeUnknown)
@@ -117,9 +117,7 @@ namespace LimitsWidget
         // Неначатое окно: 0 % и сброс «сейчас + длина окна» — время сброса плавает, показывать его бессмысленно.
         public static void MarkIdle(LimitBar bar, DateTime now, double? windowMinutes)
         {
-            if (!windowMinutes.HasValue || !bar.ResetsAt.HasValue || !bar.Used.HasValue || bar.Used.Value > 0) return;
-            var expected = now.AddMinutes(windowMinutes.Value);
-            if (Math.Abs((bar.ResetsAt.Value - expected).TotalMinutes) <= 10)
+            if (DesktopWidgets.Limits.Providers.ProviderWindow.IsIdle(bar.Used, bar.ResetsAt, windowMinutes, now))
             {
                 bar.ResetsAt = null;
                 bar.Note = "окно не начато";

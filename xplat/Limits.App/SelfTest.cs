@@ -46,15 +46,18 @@ namespace DesktopWidgets.Limits.App
                 await Task.Delay(1500);
                 memory.Add(Mem("started"));
 
-                // 1. Первый опрос CLI
+                // 1. Первый опрос каждого включённого CLI
                 var deadline = DateTime.UtcNow.AddSeconds(90);
-                while (app.Controller.Last == null && DateTime.UtcNow < deadline) await Task.Delay(250);
-                var s = app.Controller.Last;
-                Check("cli_collect", s != null && (s.Status == SvcStatus.Ok || s.Status == SvcStatus.Fixture) && s.Bars.Any(b => !b.Placeholder),
-                    s == null ? "нет результата" : new Dictionary<string, object> { { "status", s.Status.ToString() }, { "status_text", s.StatusText },
-                        { "source", s.Source }, { "bars", s.Bars.Select(b => b.Label + " = " + (b.Used.HasValue ? b.Used.Value + "%" : "нет данных")).ToArray() },
-                        { "plan", s.Plan }, { "duration_ms", (int)app.Controller.LastDuration.TotalMilliseconds }, { "message", s.Message },
-                        { "resolved_cli", o.FixtureUsage != null ? "fixture" : app.Controller.Runner.Resolve(o.ClaudeCommand, "claude") } });
+                var providers = app.Controller.Services.Select(service => service.Id).ToArray();
+                while (providers.Any(id => app.Controller.Last(id) == null) && DateTime.UtcNow < deadline) await Task.Delay(250);
+                foreach (string id in providers)
+                {
+                    var s = app.Controller.Last(id);
+                    Check("cli_collect_" + id, s != null && (s.Status == SvcStatus.Ok || s.Status == SvcStatus.Fixture) && s.Bars.Any(b => b.Used.HasValue),
+                        s == null ? "нет результата" : new Dictionary<string, object> { { "status", s.Status.ToString() }, { "status_text", s.StatusText },
+                            { "observation_time", s.DataTime }, { "last_attempt", s.LastAttemptAt },
+                            { "bars", s.Bars.Select(b => b.Label + " = " + (b.Used.HasValue ? b.Used.Value + "%" : "нет данных")).ToArray() } });
+                }
                 await Task.Delay(500);
                 memory.Add(Mem("after_first_collect"));
 
@@ -93,14 +96,22 @@ namespace DesktopWidgets.Limits.App
                 app.ToggleCard(); bool hidden = !card.IsVisible; app.ToggleCard();
                 Check("tray_toggle_card", hidden && card.IsVisible, null);
 
+                if (OperatingSystem.IsMacOS() || OperatingSystem.IsWindows())
+                {
+                    Check("preview_with_desktop", card.IsVisible && app.CheckPreviewIndependence(), null);
+                    app.ToggleCard();
+                    Check("preview_without_desktop", !card.IsVisible && app.CheckPreviewIndependence(), null);
+                    app.ToggleCard();
+                }
+
                 // 5. Снимок карточки
                 await Task.Delay(500);
                 string png = Path.Combine(o.SelfTestDir, "card.png");
-                var size = new PixelSize((int)Math.Ceiling(card.Bounds.Width * 2), (int)Math.Ceiling(card.Bounds.Height * 2));
-                using (var bmp = new RenderTargetBitmap(size, new Vector(192, 192)))
+                var size = new PixelSize((int)Math.Ceiling(card.Bounds.Width), (int)Math.Ceiling(card.Bounds.Height));
+                using (var bmp = new RenderTargetBitmap(size, new Vector(96, 96)))
                 {
                     bmp.Render(card);
-                    bmp.Save(png);
+                    bmp.Save(png, PngBitmapEncoderOptions.Default);
                 }
                 Check("card_screenshot", File.Exists(png) && new FileInfo(png).Length > 1000, png);
 

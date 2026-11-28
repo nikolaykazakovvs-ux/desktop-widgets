@@ -17,6 +17,9 @@ $src = Get-ChildItem -LiteralPath (Join-Path $root 'src') -Recurse -Filter '*.cs
 $shared = Join-Path $root '..\..\telemetry\publisher-shared\TelemetrySnapshotWriter.cs'
 if (-not (Test-Path -LiteralPath $shared)) { throw 'Missing shared telemetry writer source' }
 $src += (Resolve-Path -LiteralPath $shared).Path
+$src += Get-ChildItem -LiteralPath (Join-Path $root '..\..\shared\limits-menu') -Filter '*.cs' | Sort-Object FullName | ForEach-Object { $_.FullName }
+$providers = Join-Path $root '..\..\shared\limits-providers'
+$src += Get-ChildItem -LiteralPath $providers -Filter '*.cs' | Sort-Object FullName | ForEach-Object { $_.FullName }
 $ico = Join-Path $root 'assets\LimitsWidget.ico'
 if (-not (Test-Path $ico)) { & (Join-Path $root 'tools\make-icon.ps1') -OutFile $ico }
 

@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using DesktopWidgets.Limits.Providers;
 
 namespace LimitsWidget
 {
@@ -42,15 +43,16 @@ namespace LimitsWidget
                         return ProviderUtil.Fail(snap, SvcStatus.NoData, "нет CLI", "Codex не найден — установите его или укажите путь в config.json.", Placeholder());
                     string error;
                     session = AppServer.Start(exe, ctx.Svc.MaxProcesses, out error);
-                    result = session == null ? null : session.Initialize(deadline, out error) ? session.Request("account/rateLimits/read", null, deadline, out error) : null;
+                    result = session == null ? null : session.Initialize(deadline, out error) ? session.Request(CodexUsage.Method, null, deadline, out error) : null;
                     if (result == null)
                         return ProviderUtil.FailTech(snap, SvcStatus.Error, "ошибка", "codex app-server: " + (session != null ? session.Explain(error) : error), Placeholder());
                 }
-                if (!FillLimits(snap, result, ctx, fixture))
+                var limits = CodexUsage.Parse(result, ctx.UtcNow());
+                if (!FillLimits(snap, result, limits, ctx, fixture))
                     return ProviderUtil.FailTech(snap, SvcStatus.Error, "ошибка", "codex не вернул окон лимитов", Placeholder());
 
                 // квоты готовы — в UI и телеметрию сразу; статистика догружается в том же процессе
-                ProviderUtil.MarkFresh(snap, ctx, fixture);
+                ProviderUtil.MarkFresh(snap, ctx, fixture, limits.MeasuredAt);
                 // Прошлая статистика берётся из последнего удачного снимка ДО ранней публикации: публикация перезаписывает
                 // этот снимок, и без этого сбой статистики стёр бы её и в карточке, и в кэше. Ранний снимок несёт её как есть
                 // (со своим временем), итоговый — свежую либо её же с пометкой «запрос не удался».
@@ -91,9 +93,9 @@ namespace LimitsWidget
                 {
                     string error;
                     // без threadId — статистика всего аккаунта
-                    var r = session.Request("account/usage/read", "{}", DateTime.UtcNow.AddMilliseconds(budget), out error);
+                    var r = session.Request(CodexTokenActivity.Method, "{}", DateTime.UtcNow.AddMilliseconds(budget), out error);
                     if (r != null) fresh = TokenActivity.Parse(r, ctx.UtcNow());
-                    if (fresh == null) Log.Write("codex account/usage/read: " + (error ?? "ответ не распознан"));
+                    if (fresh == null) Log.Write("codex account/usage/read: ответ недоступен");
                 }
             }
             if (fresh != null) return fresh;
@@ -105,53 +107,31 @@ namespace LimitsWidget
             return kept;
         }
 
-        static bool FillLimits(ServiceSnapshot snap, object result, ProviderContext ctx, bool fixture)
+        static bool FillLimits(ServiceSnapshot snap, object result, CodexLimits limits, ProviderContext ctx, bool fixture)
         {
-            var limits = new List<IDictionary<string, object>>();
-            var byId = Json.Obj(Json.Get(result, "rateLimitsByLimitId"));
-            if (byId != null)
-            {
-                object main;
-                if (byId.TryGetValue("codex", out main) && Json.Obj(main) != null) limits.Add(Json.Obj(main));
-                foreach (var kv in byId.OrderBy(k => k.Key, StringComparer.Ordinal))
-                    if (kv.Key != "codex" && Json.Obj(kv.Value) != null) limits.Add(Json.Obj(kv.Value));
-            }
-            else if (Json.Obj(Json.Get(result, "rateLimits")) != null)
-            {
-                limits.Add(Json.Obj(Json.Get(result, "rateLimits")));
-            }
+            foreach (var window in limits.Windows) AddWindow(snap, window, ctx.Now);
 
-            foreach (var l in limits)
+            // Ручное имя из config.json главнее (PlanResolver).
+            if (!string.IsNullOrEmpty(limits.Plan))
             {
-                string id = Json.Str(Json.Get(l, "limitId")) ?? "codex";
-                string name = id == "codex" ? null : (Json.Str(Json.Get(l, "limitName")) ?? id);
-                string model = Json.Str(Json.Get(l, "normalModelSlug"));
-                // Дополнительные пулы (например, gpt-reserve) кабинет OpenAI не показывает — выводим их, только когда они расходуются.
-                if (name != null && !InUse(l)) continue;
-                AddWindow(snap, Json.Get(l, "primary"), name, model, ctx.Now, id);
-                AddWindow(snap, Json.Get(l, "secondary"), name, model, ctx.Now, id);
+                snap.AutoPlan = limits.Plan;
+                snap.AutoPlanSource = CodexUsage.PlanSource;
+                PlanResolver.Apply(snap, ctx.Svc);
             }
-
-            var head = limits.FirstOrDefault();
-            if (head != null)
+            CodexCardDetails.Apply(snap, result, limits, ctx.Now, balance =>
             {
-                // planType — подтверждённое поле протокола app-server; ручное имя из config.json главнее (PlanResolver)
-                string plan = Json.Str(Json.Get(head, "planType"));
-                if (!string.IsNullOrEmpty(plan) && !plan.Equals("unknown", StringComparison.OrdinalIgnoreCase))
-                {
-                    snap.AutoPlan = PlanName(plan);
-                    snap.AutoPlanSource = "Codex app-server: account/rateLimits/read → planType";
-                    PlanResolver.Apply(snap, ctx.Svc);
-                }
-            }
-            DescribeCreditsAndResets(snap, result, head, ctx, fixture);
+                if (!fixture && ctx.State != null && balance.HasValue)
+                    ctx.State.AddCreditSample("codex", ctx.Now, balance.Value);
+                return ctx.State != null ? ctx.State.CreditSamples("codex") : null;
+            }, true, false);
             return snap.Bars.Count > 0;
         }
 
-        static void AddWindow(ServiceSnapshot snap, object w, string name, string model, DateTime now, string limitId)
+        static void AddWindow(ServiceSnapshot snap, ProviderWindow window, DateTime now)
         {
-            if (Json.Obj(w) == null) return;
-            double? mins = Json.Num(Json.Get(w, "windowDurationMins"));
+            double? mins = window.DurationMinutes;
+            string name = window.Name;
+            string model = window.Model;
             var bar = new LimitBar();
             bar.Chip = ProviderUtil.WindowChip(mins);
             if (name == null)
@@ -163,9 +143,9 @@ namespace LimitsWidget
             }
             else
                 bar.Label = name + " · " + ProviderUtil.WindowWord(mins);
-            bar.Used = Json.Num(Json.Get(w, "usedPercent"));
-            bar.Quota = QuotaObservation.Create("codex", limitId == "codex" ? "subscription.general" : limitId == "gpt-reserve" ? "subscription.reserve" : null, QuotaObservation.Window(mins), mins.HasValue ? (long?)(mins.Value * 60) : null, bar.Used, Json.Time(Json.Get(w, "resetsAt")));
-            bar.ResetsAt = Json.Time(Json.Get(w, "resetsAt"));
+            bar.Used = window.UsedPercent;
+            bar.Quota = QuotaObservation.Create("codex", window.PoolId, window.WindowId, window.DurationSeconds, bar.Used, window.ResetsAt);
+            bar.ResetsAt = window.ResetsAt;
             if (!string.IsNullOrEmpty(model)) bar.Tip = (bar.Tip != null ? bar.Tip + "\n" : "") + "Модель: " + model;
             ProviderUtil.MarkIdle(bar, now, mins);
             snap.Bars.Add(bar);
@@ -174,135 +154,6 @@ namespace LimitsWidget
         static LimitBar Placeholder()
         {
             return ProviderUtil.Placeholder("7" + Fmt.Nbsp + "д", "Неделя · Codex и «Работа»");
-        }
-
-        static bool InUse(IDictionary<string, object> limit)
-        {
-            if (!string.IsNullOrEmpty(Json.Str(Json.Get(limit, "rateLimitReachedType")))) return true;
-            foreach (string key in new[] { "primary", "secondary" })
-            {
-                double? used = Json.Num(Json.Get(limit, key + ".usedPercent"));
-                if (used.HasValue && used.Value > 0) return true;
-            }
-            return false;
-        }
-
-        // Как в кабинете: после исчерпания недельного лимита Codex продолжает работать за счёт кредитов;
-        // плюс бесплатные сбросы лимита и индивидуальный лимит трат. Всё это — плашки под полосами (snap.Extras).
-        static void DescribeCreditsAndResets(ServiceSnapshot snap, object result, IDictionary<string, object> head, ProviderContext ctx, bool fixture)
-        {
-            var credits = head != null ? Json.Get(head, "credits") : null;
-            bool unlimited = Json.Bool(Json.Get(credits, "unlimited")) == true;
-            double? balance = Json.Bool(Json.Get(credits, "hasCredits")) == true ? Json.Num(Json.Get(credits, "balance")) : null;
-            bool hasCreditsRow = unlimited || balance.HasValue;
-
-            int resets = 0;
-            DateTime? resetExpires = null;
-            string resetTitle = null;
-            var list = Json.Arr(Json.Get(result, "rateLimitResetCredits.credits"));
-            if (list != null)
-                foreach (var c in list)
-                {
-                    string status = Json.Str(Json.Get(c, "status"));
-                    if (status != null && status != "available") continue;
-                    resets++;
-                    DateTime? exp = Json.Time(Json.Get(c, "expiresAt"));
-                    if (exp.HasValue && (!resetExpires.HasValue || exp.Value < resetExpires.Value)) resetExpires = exp;
-                    string title = Json.Str(Json.Get(c, "title"));
-                    if (resetTitle == null && !string.IsNullOrEmpty(title)) resetTitle = title;
-                }
-            double? availCount = Json.Num(Json.Get(result, "rateLimitResetCredits.availableCount"));
-            if (availCount.HasValue && availCount.Value > resets) resets = (int)availCount.Value;
-
-            string reached = head != null ? Json.Str(Json.Get(head, "rateLimitReachedType")) : null;
-            bool exhausted = Json.Bool(Json.Get(result, "ordinaryUsageAllowed")) == false || !string.IsNullOrEmpty(reached);
-            if (hasCreditsRow)
-            {
-                // в режиме фикстур история не пишется, но читается — так тест показывает расход
-                if (!fixture && !unlimited && ctx.State != null) ctx.State.AddCreditSample("codex", ctx.Now, balance.Value);
-                var samples = ctx.State != null ? ctx.State.CreditSamples("codex") : new List<double[]>();
-                var cr = CreditStats.Describe(balance ?? 0, unlimited, exhausted, samples, ctx.Now);
-                // плашка — только пока кредиты есть; обнулённый остаток (кончилась акция) не держим
-                if (unlimited || (balance.HasValue && balance.Value >= 1)) snap.Extras.Add(cr);
-            }
-
-            if (resets > 0)
-            {
-                var r = new ExtraItem();
-                r.Icon = "\uE72C";
-                r.Label = "Бесплатный сброс лимита";
-                r.Value = resets.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                string detail = resetExpires.HasValue ? "до " + resetExpires.Value.ToString("dd.MM", System.Globalization.CultureInfo.InvariantCulture) : null;
-                if (!string.IsNullOrEmpty(resetTitle)) detail = detail != null ? detail + " · " + resetTitle : resetTitle;
-                r.Detail = detail;
-                r.Accent = "ok";
-                r.ExpiresAt = resetExpires;
-                r.Tip = "Бесплатный сброс недельного лимита Codex: применяется в приложении Codex.";
-                snap.Extras.Add(r);
-            }
-
-            // индивидуальный лимит трат, заданный администратором рабочей области
-            var il = head != null ? Json.Get(head, "individualLimit") : null;
-            if (Json.Obj(il) != null)
-            {
-                double? used = Json.Num(Json.Get(il, "used"));
-                double? limit = Json.Num(Json.Get(il, "limit"));
-                if (used.HasValue && limit.HasValue)
-                {
-                    var x = new ExtraItem();
-                    x.Icon = "\uE8C7";
-                    x.Label = "Лимит трат";
-                    x.Value = CreditStats.Number(used.Value) + " из " + CreditStats.Number(limit.Value);
-                    x.Fill = limit.Value > 0 ? (double?)(used.Value / limit.Value) : null;
-                    DateTime? at = Json.Time(Json.Get(il, "resetsAt"));
-                    x.Detail = at.HasValue ? "сброс " + Fmt.When(at.Value, ctx.Now) : null;
-                    x.Accent = Json.Bool(Json.Get(head, "spendControlReached")) == true ? "danger" : "info";
-                    x.Tip = "Индивидуальный лимит трат, заданный администратором рабочей области.";
-                    snap.Extras.Add(x);
-                }
-            }
-
-            if (exhausted)
-            {
-                snap.Attention = true;
-                switch (reached)
-                {
-                    case "workspace_owner_credits_depleted": snap.Message = "Кредиты рабочей области закончились."; break;
-                    case "workspace_member_credits_depleted": snap.Message = "Ваши кредиты в рабочей области закончились."; break;
-                    case "workspace_owner_usage_limit_reached": snap.Message = "Достигнут лимит использования рабочей области."; break;
-                    case "workspace_member_usage_limit_reached": snap.Message = "Достигнут ваш лимит в рабочей области."; break;
-                    default:
-                        snap.Message = unlimited || (balance.HasValue && balance.Value >= 1)
-                            ? "Лимит исчерпан — Codex работает за счёт кредитов."
-                            : "Лимит исчерпан — Codex недоступен до сброса.";
-                        break;
-                }
-                if (resets > 0) snap.Message += " Можно применить бесплатный сброс в Codex.";
-            }
-        }
-
-        internal static string PlanName(string plan)
-        {
-            switch (plan.ToLowerInvariant())
-            {
-                case "pro": return "Pro";
-                case "prolite": return "Pro Lite";
-                case "promax": return "Pro Max";
-                case "plus": return "Plus";
-                case "go": return "Go";
-                case "team": return "Team";
-                case "business": return "Business";
-                case "enterprise": return "Enterprise";
-                case "edu": return "Edu";
-                case "edu_plus": return "Edu Plus";
-                case "edu_pro": return "Edu Pro";
-                case "free": return "Free";
-                default:
-                    // прочие значения схемы (self_serve_business_*, enterprise_cbp_*, sci*) — читаемо, без выдумки
-                    var words = plan.Split(new[] { '_' }, StringSplitOptions.RemoveEmptyEntries)
-                        .Select(w => char.ToUpperInvariant(w[0]) + w.Substring(1));
-                    return string.Join(" ", words);
-            }
         }
 
         // npm-шим codex.cmd запускает node; берём нативный codex.exe рядом, иначе — из приложения Codex.

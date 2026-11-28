@@ -1,48 +1,105 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
 using DesktopWidgets.Limits.Core;
+using DesktopWidgets.Limits.Core.Antigravity;
 using DesktopWidgets.Limits.Core.Claude;
+using DesktopWidgets.Limits.Core.Codex;
+using DesktopWidgets.Limits.Core.Kimi;
 using DesktopWidgets.Limits.Platform;
+using DesktopWidgets.Limits.Providers;
 
 namespace DesktopWidgets.Limits.App
 {
-    // Связка ядра и платформы: периодический опрос Claude, публикация телеметрии, повторный опрос после сна.
+    // Каждый сборщик независимо отдаёт один результат интерфейсу и публикатору.
     public sealed class Controller : IDisposable
     {
-        readonly ServiceConfig svc;
-        readonly ClaudeCollector collector;
+        sealed class Provider(ServiceConfig config, Func<ServiceConfig, long, ServiceSnapshot> collect,
+            Func<ServiceConfig, long, Action<ServiceSnapshot>, ServiceSnapshot, ServiceSnapshot> collectWithQuota)
+        {
+            public readonly ServiceConfig Defaults = config;
+            public ServiceConfig Config = config;
+            public readonly Func<ServiceConfig, long, ServiceSnapshot> Collect = collect;
+            public readonly Func<ServiceConfig, long, Action<ServiceSnapshot>, ServiceSnapshot, ServiceSnapshot> CollectWithQuota = collectWithQuota;
+            public long EnableVersion;
+            public bool Polling;
+        }
+
+        readonly Provider[] providers;
+        readonly bool fixture;
+        readonly KimiCollector kimi;
+        readonly LastGoodQuotaCache cache;
         readonly Timer refresh;
-        readonly SemaphoreSlim busy = new SemaphoreSlim(1, 1);
+        readonly int defaultRefreshSeconds;
+        readonly object gate = new object();
+        readonly Dictionary<string, ServiceSnapshot> observations = new Dictionary<string, ServiceSnapshot>();
         long generation;
+        int collections, refreshCalls, refreshSeconds;
+        bool started;
+        volatile bool disposed;
 
         public readonly AppPaths Paths;
         public readonly ILog Log;
         public readonly QuotasPublisher Publisher;
         public readonly WakeDetector Wake;
         public readonly IProcessRunner Runner;
-        public ServiceSnapshot Last { get; private set; }
-        public TimeSpan LastDuration { get; private set; }
-        public int Collections { get; private set; }
+        public IReadOnlyList<ServiceConfig> DefaultServices { get; }
+        public IReadOnlyList<ServiceConfig> Services
+        {
+            get { lock (gate) return providers.Select(provider => provider.Config).Where(config => config.Enabled).ToArray(); }
+        }
+        public ServiceSnapshot Last(string provider)
+        {
+            lock (gate) return observations.TryGetValue(provider, out var snapshot) ? snapshot : null;
+        }
+        public int Collections => Volatile.Read(ref collections);
+        public bool IsRefreshing => Volatile.Read(ref refreshCalls) > 0;
         public event Action<ServiceSnapshot> Updated;
+        public event Action RefreshStateChanged;
         public event Action<TimeSpan> WokeUp;
 
-        public Controller(Options o)
+        public Controller(Options o, AppPaths paths, StateStore state, IProcessRunner runner = null)
         {
-            Paths = new AppPaths(o.TelemetryDir, o.ConfigDir);
+            Paths = paths;
             Log = new FileLog(Paths.ConfigDirectory);
-            bool fixture = o.FixtureUsage != null;
-            Runner = fixture ? new FixtureRunner(o.FixtureUsage) : new ProcessRunner(Log);
-            svc = ServiceConfig.ClaudeDefaults();
-            svc.Enabled = true;
-            svc.Command = o.ClaudeCommand;
-            collector = new ClaudeCollector(Runner, Paths, Log);
-            Publisher = new QuotasPublisher(TelemetrySinks.Create(o.TelemetryDir, fixture), fixture, o.RefreshSeconds);
-            Publisher.Configure(new[] { "claude" }, o.RefreshSeconds);
+            fixture = o.FixtureUsage != null;
+            if (!fixture) cache = new LastGoodQuotaCache(Paths.ConfigDirectory, Log);
+            Runner = runner ?? (fixture ? new FixtureRunner(o.FixtureUsage) : new ProcessRunner(Log));
+            var configured = new List<Provider>();
+            void Add(ServiceConfig service, string command, Func<ServiceConfig, long, ServiceSnapshot> collect,
+                Func<ServiceConfig, long, Action<ServiceSnapshot>, ServiceSnapshot, ServiceSnapshot> collectWithQuota = null)
+            {
+                service.Enabled = true;
+                service.Command = command;
+                configured.Add(new Provider(service, collect, collectWithQuota));
+            }
+
+            var claude = new ClaudeCollector(Runner, Paths, Log);
+            Add(ServiceConfig.ClaudeDefaults(), o.ClaudeCommand, claude.Collect, (svc, gen, publish, _) => claude.Collect(svc, gen, publish));
+            if (!fixture)
+            {
+                var codex = new CodexCollector(Runner, Log);
+                Add(ServiceConfig.CodexDefaults(), o.CodexCommand, codex.Collect, codex.Collect);
+                if (OperatingSystem.IsMacOS() || OperatingSystem.IsWindows())
+                {
+                    kimi = new KimiCollector(Runner, Log);
+                    Add(ServiceConfig.KimiDefaults(), o.KimiCommand, kimi.Collect, (svc, gen, publish, _) => kimi.Collect(svc, gen, publish));
+                    var antigravity = new AntigravityCollector(Runner, Log, executableModifiedAt: File.GetLastWriteTimeUtc);
+                    Add(ServiceConfig.AntigravityDefaults(), o.AntigravityCommand, antigravity.Collect, (svc, gen, publish, _) => antigravity.Collect(svc, gen, publish));
+                }
+            }
+            providers = configured.ToArray();
+            DefaultServices = Array.AsReadOnly(providers.Select(p => p.Defaults).ToArray());
+            defaultRefreshSeconds = o.RefreshSeconds;
+            Publisher = new QuotasPublisher(TelemetrySinks.Create(Paths.TelemetryDirectory, fixture), fixture, o.RefreshSeconds);
+            refresh = new Timer(_ => _ = RefreshAsync());
+            ApplySettings(state);
             Wake = new WakeDetector(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(20));
             Wake.Woke += slept =>
             {
@@ -50,36 +107,149 @@ namespace DesktopWidgets.Limits.App
                 WokeUp?.Invoke(slept);
                 _ = RefreshAsync();
             };
-            refresh = new Timer(_ => _ = RefreshAsync(), null, TimeSpan.Zero, TimeSpan.FromSeconds(o.RefreshSeconds));
         }
 
-        public async Task<ServiceSnapshot> RefreshAsync()
+        public bool ApplySettings(StateStore state)
         {
-            if (!await busy.WaitAsync(0)) return Last;   // опрос уже идёт — второй не запускаем
+            lock (gate)
+            {
+                if (disposed) return false;
+                bool enabledChanged = false, startNewProvider = false;
+                foreach (var provider in providers)
+                {
+                    var config = provider.Defaults.Clone();
+                    state.ApplyServiceSettings(config, fixture);
+                    if (config.Enabled != provider.Config.Enabled)
+                    {
+                        provider.EnableVersion++;
+                        if (!config.Enabled) cache?.Forget(config.Id);
+                        enabledChanged = true;
+                    }
+                    startNewProvider |= config.Enabled && !provider.Config.Enabled;
+                    provider.Config = config;
+                    if (!config.Enabled) observations.Remove(config.Id);
+                    else if (observations.TryGetValue(config.Id, out var existing))
+                    {
+                        var updated = existing.Clone();
+                        PlanResolver.Apply(updated, config);
+                        observations[config.Id] = updated;
+                    }
+                }
+
+                int seconds = state.RefreshSeconds ?? defaultRefreshSeconds;
+                if (enabledChanged || refreshSeconds != seconds)
+                    Publisher.Configure(providers.Select(provider => provider.Config).Where(config => config.Enabled).Select(config => config.Id), seconds);
+                if (started && refreshSeconds != seconds)
+                {
+                    var interval = TimeSpan.FromSeconds(seconds);
+                    refresh.Change(interval, interval);
+                }
+                refreshSeconds = seconds;
+                return startNewProvider;
+            }
+        }
+
+        public void Start()
+        {
+            lock (gate)
+            {
+                started = true;
+                refresh.Change(TimeSpan.Zero, TimeSpan.FromSeconds(refreshSeconds));
+            }
+        }
+
+        void NotifyRefreshState() => Dispatcher.UIThread.Post(() => { if (!disposed) RefreshStateChanged?.Invoke(); });
+
+        public async Task RefreshAsync()
+        {
+            if (disposed) return;
+            if (Interlocked.Increment(ref refreshCalls) == 1) NotifyRefreshState();
+            try { await Task.WhenAll(providers.Select(RefreshProviderAsync)); }
+            finally { if (Interlocked.Decrement(ref refreshCalls) == 0) NotifyRefreshState(); }
+        }
+
+        async Task RefreshProviderAsync(Provider provider)
+        {
+            long version;
+            ServiceConfig config;
+            ServiceSnapshot previous;
+            lock (gate)
+            {
+                if (disposed || !provider.Config.Enabled || provider.Polling) return;
+                provider.Polling = true;
+                version = provider.EnableVersion;
+                config = provider.Config;
+                previous = observations.GetValueOrDefault(config.Id);
+            }
+            bool retry;
             try
             {
-                var sw = Stopwatch.StartNew();
-                var snap = await Task.Run(() => collector.Collect(svc, Interlocked.Increment(ref generation)));
-                LastDuration = sw.Elapsed;
-                Collections++;
-                Publisher.Accept(snap);
-                Last = snap;
-                Log.Write($"claude: {snap.Status} {snap.StatusText}, полос {snap.Bars.Count}, {sw.ElapsedMilliseconds} мс");
-                Dispatcher.UIThread.Post(() => Updated?.Invoke(snap));
-                return snap;
+                await CollectProviderAsync(provider, version, config, previous);
+            }
+            finally
+            {
+                lock (gate)
+                {
+                    provider.Polling = false;
+                    retry = !disposed && provider.Config.Enabled && provider.EnableVersion != version;
+                }
+            }
+            // Re-enabling while the old CLI was running owes one fresh observation.
+            if (retry) await RefreshProviderAsync(provider);
+        }
+
+        async Task CollectProviderAsync(Provider provider, long version, ServiceConfig config, ServiceSnapshot previous)
+        {
+            var sw = Stopwatch.StartNew();
+            long attempt = Interlocked.Increment(ref generation);
+            bool publishedQuota = false;
+            ServiceSnapshot snap;
+            try
+            {
+                snap = await Task.Run(() => provider.CollectWithQuota == null
+                    ? provider.Collect(config, attempt)
+                    : provider.CollectWithQuota(config, attempt, quota =>
+                        publishedQuota = Accept(provider, version, config, quota, publishQuota: true, completed: false), previous));
             }
             catch (Exception ex)
             {
-                Log.Write("опрос: " + ex.GetType().Name + ": " + ex.Message);
-                return Last;
+                Log.Write($"{config.Id}: {ex.GetType().Name}");
+                if (publishedQuota) return;
+                snap = new ServiceSnapshot { Id = config.Id, Title = config.Title, Status = SvcStatus.Error,
+                    StatusText = "Ошибка опроса", LastAttemptAt = DateTime.UtcNow };
             }
-            finally { busy.Release(); }
+            if (!Accept(provider, version, config, snap, publishQuota: !publishedQuota)) return;
+            Interlocked.Increment(ref collections);
+            Log.Write($"{snap.Id}: {snap.Status}, окон {snap.Bars.Count}, {sw.ElapsedMilliseconds} мс");
+        }
+
+        bool Accept(Provider provider, long version, ServiceConfig config, ServiceSnapshot snapshot, bool publishQuota, bool completed = true)
+        {
+            lock (gate)
+            {
+                if (disposed || !provider.Config.Enabled || provider.EnableVersion != version) return false;
+                if (completed) cache?.Apply(snapshot);
+                if (!ReferenceEquals(config, provider.Config)) PlanResolver.Apply(snapshot, provider.Config);
+                if (publishQuota || observations.GetValueOrDefault(config.Id)?.Generation != snapshot.Generation)
+                    Publisher.Accept(snapshot);
+                observations[config.Id] = snapshot;
+            }
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!disposed && Last(config.Id) is { } current) Updated?.Invoke(current);
+            });
+            return true;
         }
 
         public void Dispose()
         {
-            refresh.Dispose();
+            lock (gate)
+            {
+                disposed = true;
+                refresh.Dispose();
+            }
             Wake.Dispose();
+            kimi?.Dispose();
             Publisher.Dispose();
         }
     }

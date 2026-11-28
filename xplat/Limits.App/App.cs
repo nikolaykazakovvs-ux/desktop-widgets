@@ -1,25 +1,32 @@
 using System;
+using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Platform;
+using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
+using DesktopWidgets.Limits.Core;
+using DesktopWidgets.Limits.Menu;
+using DesktopWidgets.Limits.Platform;
 
 namespace DesktopWidgets.Limits.App
 {
-    public sealed class App : Application
+    public sealed partial class App : Application
     {
         public Controller Controller { get; private set; }
         public CardWindow Card { get; private set; }
+        public WidgetHeader Header { get; private set; }
         public TrayIcon Tray { get; private set; }
         public StateStore State { get; private set; }
-        NativeMenuItem topmostItem;
+        WindowsShortcut usingShortcut;
+        SettingsWindow settings;
+        DateTime? lastAttempt;
 
         public override void Initialize()
         {
             Styles.Add(new FluentTheme());
-            RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark;
             Name = "Лимиты нейросетей";
         }
 
@@ -27,39 +34,146 @@ namespace DesktopWidgets.Limits.App
         {
             var desktop = (IClassicDesktopStyleApplicationLifetime)ApplicationLifetime;
             var o = Program.Options;
-            Controller = new Controller(o);
-            State = new StateStore(Controller.Paths.ConfigDirectory);
-            Card = new CardWindow(State);
-            Controller.Updated += s => Card.Render(s);
+            var paths = new AppPaths(o.TelemetryDir, o.ConfigDir);
+            State = new StateStore(paths.ConfigDirectory);
+            Controller = new Controller(o, paths, State);
+            Header = new WidgetHeader();
+            Header.ThemeRequested += CycleTheme;
+            Header.PinRequested += ToggleTopmost;
+            Header.HideRequested += HideCard;
+            Card = new CardWindow(State, VisibleServices(), Header);
+            ConnectCard(Card, Header, State);
+            ActualThemeVariantChanged += (_, __) => ApplyPalette();
+            ApplyAppearance();
+            Controller.Updated += s =>
+            {
+                Card.Render(s);
+                if (previewCard?.IsVisible == true) previewCard.Render(s);
+                if (s.LastAttemptAt.HasValue && (!lastAttempt.HasValue || s.LastAttemptAt > lastAttempt))
+                    lastAttempt = s.LastAttemptAt;
+                UpdateHeader();
+            };
+            Controller.RefreshStateChanged += UpdateHeader;
             Card.Opened += (_, __) => Dispatcher.UIThread.Post(() => Card.Place(), DispatcherPriority.Background);
+            Card.SizeChanged += (_, __) =>
+            {
+                if (Card.IsVisible) Dispatcher.UIThread.Post(() => Card.Place(), DispatcherPriority.Background);
+            };
             // Смена конфигурации мониторов (отключение, смена разрешения) — вернуть карточку в видимую область.
             Card.Screens.Changed += (_, __) => Dispatcher.UIThread.Post(() => Card.Place(), DispatcherPriority.Background);
             Controller.WokeUp += _ => Dispatcher.UIThread.Post(() => Card.Place());
 
-            Tray = BuildTray(desktop);
+            Tray = BuildTray();
+            usingShortcut = WindowsShortcut.Register(Card, State.Hotkey, ToggleCard);
+            desktop.Exit += (_, __) => usingShortcut?.Dispose();
             if (!State.Hidden || o.SelfTestDir != null) Card.Show();
-            desktop.Exit += (_, __) => { State.Save(); Controller.Dispose(); Tray?.Dispose(); };
+            SyncTray();
+            StartTrayHover();
+            desktop.Exit += (_, __) =>
+            {
+                StopTrayHover();
+                State.Save();
+                Controller.Dispose();
+                Tray?.Dispose();
+            };
+            Controller.Start();
             if (o.SelfTestDir != null) _ = SelfTest.RunAsync(this, o, desktop);
             base.OnFrameworkInitializationCompleted();
         }
 
-        TrayIcon BuildTray(IClassicDesktopStyleApplicationLifetime desktop)
+        void ConnectCard(CardWindow card, WidgetHeader header, StateStore view)
         {
-            var menu = new NativeMenu();
-            var toggle = new NativeMenuItem("Показать / скрыть карточку");
-            toggle.Click += (_, __) => ToggleCard();
-            var refresh = new NativeMenuItem("Обновить сейчас");
-            refresh.Click += (_, __) => _ = Controller.RefreshAsync();
-            topmostItem = new NativeMenuItem("Поверх окон") { ToggleType = MenuItemToggleType.CheckBox, IsChecked = State.Topmost };
-            topmostItem.Click += (_, __) => { Card.SetTopmost(!Card.Topmost); topmostItem.IsChecked = Card.Topmost; };
-            var quit = new NativeMenuItem("Выход");
-            quit.Click += (_, __) => desktop.Shutdown();
-            menu.Items.Add(toggle);
-            menu.Items.Add(refresh);
-            menu.Items.Add(topmostItem);
-            menu.Items.Add(new NativeMenuItemSeparator());
-            menu.Items.Add(quit);
+            header.SetLayoutMode(view.Layout);
+            header.LayoutRequested += () =>
+            {
+                view.SetLayout(view.Layout == WidgetLayout.Tabs ? WidgetLayout.Feed : WidgetLayout.Tabs);
+                card.ApplyLayout();
+                header.SetLayoutMode(view.Layout);
+            };
+            header.RefreshRequested += () => _ = Controller.RefreshAsync();
+            header.MenuRequested += button => OpenCardMenu(button, true, card.IsTrayPreview);
+            card.ActionRequested += id => _ = LoginAsync(id);
+            card.LinkError += ShowMenuError;
+            card.SubscriptionsRequested += () => OpenSettings(true);
+            card.ContextRequested += (_, e) =>
+            {
+                if (e.Handled) return;
+                OpenCardMenu(card, false, card.IsTrayPreview);
+                e.Handled = true;
+            };
+        }
 
+        ServiceConfig[] VisibleServices() => Controller.Services.Where(service => State.IsProviderVisible(service.Id)).ToArray();
+
+        void UpdateHeader()
+        {
+            Header.SetRefreshState(Controller.IsRefreshing, lastAttempt);
+            if (previewCard?.IsVisible == true) previewHeader.SetRefreshState(Controller.IsRefreshing, lastAttempt);
+            SyncTray();
+        }
+
+        void ApplyPalette()
+        {
+            bool dark = ActualThemeVariant == ThemeVariant.Dark;
+            Header.ApplyPalette(dark, State.Theme, State.Topmost, State.BackgroundOpacity);
+            Card.ApplyAppearance(dark);
+            if (previewCard?.IsVisible == true) ApplyPreviewAppearance(dark);
+        }
+
+        void ApplyAppearance()
+        {
+            RequestedThemeVariant = State.Theme switch
+            {
+                "light" => ThemeVariant.Light,
+                "dark" => ThemeVariant.Dark,
+                _ => ThemeVariant.Default
+            };
+            ApplyPalette();
+        }
+
+        void CycleTheme()
+        {
+            State.Theme = State.Theme switch { "light" => "dark", "dark" => "auto", _ => "light" };
+            State.Save();
+            ApplyAppearance();
+            SyncTray();
+        }
+
+        void ToggleTopmost()
+        {
+            Card.SetTopmost(!Card.Topmost);
+            SyncTray();
+            Header.ApplyPalette(ActualThemeVariant == ThemeVariant.Dark, State.Theme, State.Topmost, State.BackgroundOpacity);
+        }
+
+        void ApplySettings()
+        {
+            bool startNewProvider = Controller.ApplySettings(State);
+            var services = VisibleServices();
+            Card.SetProviders(services);
+            foreach (var service in services)
+                if (Controller.Last(service.Id) is { } snapshot) Card.Render(snapshot);
+            if (previewCard?.IsVisible == true) UpdatePreviewProviders(services);
+            if (Card.Topmost != State.Topmost) Card.SetTopmost(State.Topmost);
+            SyncTray();
+            ApplyAppearance();
+            if (startNewProvider) _ = Controller.RefreshAsync();
+        }
+
+        void OpenSettings(bool subscriptions)
+        {
+            DismissPreview(true);
+            if (settings != null) { settings.SelectTab(subscriptions); settings.Activate(); return; }
+            settings = new SettingsWindow(State, Controller.DefaultServices, Controller.Last, ApplySettings,
+                subscriptions, Program.Options.RefreshSeconds);
+            settings.Closed += (_, __) => settings = null;
+            if (Card.IsVisible) _ = settings.ShowDialog(Card);
+            else settings.Show();
+        }
+
+        TrayIcon BuildTray()
+        {
+            var menu = CreateTrayMenu();
             var tray = new TrayIcon
             {
                 Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://LimitsXplat/Assets/LimitsWidget.ico"))),
@@ -74,10 +188,22 @@ namespace DesktopWidgets.Limits.App
 
         public void ToggleCard()
         {
-            if (Card.IsVisible) Card.Hide();
-            else { Card.Show(); Card.Place(); Card.Activate(); }
-            State.Hidden = !Card.IsVisible;
+            DismissPreview(true);
+            if (Card.IsVisible) { HideCard(); return; }
+            Card.Show();
+            Card.Place();
+            Card.Activate();
+            State.Hidden = false;
             State.Save();
+            SyncTray();
+        }
+
+        void HideCard()
+        {
+            Card.Hide();
+            State.Hidden = true;
+            State.Save();
+            SyncTray();
         }
     }
 }

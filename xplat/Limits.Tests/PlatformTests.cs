@@ -29,6 +29,27 @@ namespace DesktopWidgets.Limits.Tests
         }
 
         [Fact]
+        public void WindowsBatchShimSupportsBothOneShotAndDuplexRequests()
+        {
+            if (!OperatingSystem.IsWindows()) return;
+            var directory = Directory.CreateTempSubdirectory("limits-windows-shim-");
+            try
+            {
+                string shim = Path.Combine(directory.FullName, "test & provider %TEMP%!.cmd");
+                File.WriteAllText(shim, "@echo off\r\nif \"%1\"==\"--version\" (echo VersionOK&exit /b 0)\r\nset /p data=\r\necho %data%\r\n");
+                var runner = new ProcessRunner(new NullLog());
+                CliResult version = runner.Run(new CliRequest { Exe = shim, Args = new[] { "--version" }, TimeoutMs = 5000 });
+                Assert.True(version.Ok, version.Describe());
+                Assert.Equal("VersionOK", version.StdOut.Trim());
+                using var session = runner.Start(new CliRequest { Exe = shim, Args = new[] { "app-server" }, TimeoutMs = 5000 });
+                session.WriteLine("Probe");
+                Assert.Equal("Probe", session.ReadLine(5000, out bool timedOut));
+                Assert.False(timedOut);
+            }
+            finally { directory.Delete(recursive: true); }
+        }
+
+        [Fact]
         public void UnknownCliMissIsCachedNotResearchedEveryPoll()
         {
             var r = new ProcessRunner(new NullLog());
@@ -137,7 +158,7 @@ namespace DesktopWidgets.Limits.Tests
             Assert.Equal("Pro", s.Plan);
             Assert.NotNull(s.LastAttemptAt);
             c.Collect(Svc(), 2);
-            Assert.Equal(1, c.AuthQueries);   // тариф кэшируется, CLI не плодится
+            Assert.Equal(2, c.AuthQueries);   // get_usage не идентифицирует аккаунт; план повторно подтверждается
         }
 
         [Fact]
@@ -237,6 +258,7 @@ namespace DesktopWidgets.Limits.Tests
         public void FixtureCannotWriteIntoLiveDirectory()
         {
             Assert.ThrowsAny<ArgumentException>(() => TelemetrySinks.Create(AppPaths.StandardTelemetryDirectory(), fixture: true));
+            Assert.ThrowsAny<ArgumentException>(() => TelemetrySinks.Create(AppPaths.LocalTelemetryDirectory(), fixture: true));
         }
 
         [Fact]

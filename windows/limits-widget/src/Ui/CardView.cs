@@ -9,6 +9,7 @@ using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Shapes;
+using DesktopWidgets.Limits.Menu;
 
 namespace LimitsWidget
 {
@@ -23,6 +24,11 @@ namespace LimitsWidget
         public Action CycleTheme;    // кнопка темы в шапке; null — кнопки нет
         public string ThemeMode = "auto";   // "auto" | "light" | "dark"
         public bool Pinned;
+        public string Layout = WidgetLayout.Feed;  // standalone render keeps its explicit multi-card export
+        public string SelectedProvider;
+        public Action ToggleLayout;
+        public Action<string> SelectProvider;
+        public ProviderTabs TabStrip;
         public Action<string, Border, MouseButtonEventArgs> BeginDrag;   // ручка карточки нажата: id, карточка; null — ручек нет (headless)
         public Action<string, int> MoveCard;                             // id, −1 выше / +1 ниже (меню ручки)
         public Action ToggleActivity;   // развернуть / свернуть подробную статистику Codex
@@ -35,7 +41,6 @@ namespace LimitsWidget
         public static readonly FontFamily UiFont = new FontFamily("Segoe UI Variable Text, Segoe UI");
         static readonly FontFamily DisplayFont = new FontFamily("Segoe UI Variable Display, Segoe UI");
         static readonly FontFamily IconFont = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
-        static readonly FontFamily SymbolFont = new FontFamily("Segoe UI Symbol, Segoe UI");
         static readonly FontFamily MonoFont = new FontFamily("Cascadia Mono, Consolas");
         public const double CardWidth = 348;
         static Style iconButtonStyle, pillButtonStyle;
@@ -66,24 +71,46 @@ namespace LimitsWidget
                 wait.Child = Small("опрашиваю CLI…", t.Muted, new Thickness(0));
                 root.Children.Add(wait);
             }
-            for (int i = 0; i < snaps.Count; i++)
+            if (act.Layout == WidgetLayout.Tabs && snaps.Count > 0)
             {
-                double padLeft = compact ? 12 : 14;
-                var card = Panel(t, bgOpacity, new Thickness(padLeft, compact ? 8 : 10, padLeft, compact ? 9 : 11));
-                card.Margin = new Thickness(0, gap, 0, 0);
-                card.Tag = snaps[i].Id;   // по Tag CardDrag отличает карточки нейросетей от шапки
-                var content = Service(snaps[i], t, now, act, compact);
-                if (act.BeginDrag != null)
+                string id = WidgetLayout.SelectProvider(act.SelectedProvider, snaps.Select(s => s.Id));
+                var holder = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, Focusable = false };
+                Action<ServiceSnapshot> show = s => holder.Content = ProviderCard(s, 0, 1, gap, t, now, act, compact, bgOpacity, false);
+                var bar = Panel(t, bgOpacity, new Thickness(6, 2, 6, 2));
+                bar.Margin = new Thickness(0, gap, 0, 0);
+                act.TabStrip = new ProviderTabs(snaps, id, t, selected =>
                 {
-                    var host = new Grid();
-                    host.Children.Add(content);
-                    host.Children.Add(Grip(snaps[i], card, i, snaps.Count, padLeft, t, act));
-                    card.Child = host;
-                }
-                else card.Child = content;
-                root.Children.Add(card);
+                    show(selected);
+                    if (act.SelectProvider != null) act.SelectProvider(selected.Id);
+                });
+                bar.Child = act.TabStrip;
+                root.Children.Add(bar);
+                root.Children.Add(holder);
+                show(snaps.First(s => s.Id == id));
             }
+            else
+                for (int i = 0; i < snaps.Count; i++)
+                    root.Children.Add(ProviderCard(snaps[i], i, snaps.Count, gap, t, now, act, compact, bgOpacity, true));
             return root;
+        }
+
+        static Border ProviderCard(ServiceSnapshot snap, int index, int count, double gap, Theme t, DateTime now,
+            CardActions act, bool compact, double bgOpacity, bool allowDrag)
+        {
+            double padLeft = compact ? 12 : 14;
+            var card = Panel(t, bgOpacity, new Thickness(padLeft, compact ? 8 : 10, padLeft, compact ? 9 : 11));
+            card.Margin = new Thickness(0, gap, 0, 0);
+            card.Tag = snap.Id;
+            var content = Service(snap, t, now, act, compact);
+            if (allowDrag && act.BeginDrag != null)
+            {
+                var host = new Grid();
+                host.Children.Add(content);
+                host.Children.Add(Grip(snap, card, index, count, padLeft, t, act));
+                card.Child = host;
+            }
+            else card.Child = content;
+            return card;
         }
 
         // Ручка перетаскивания: лежит в левом поле карточки (раскладку не сдвигает), видна при наведении на карточку.
@@ -132,16 +159,16 @@ namespace LimitsWidget
                 m.FontFamily = UiFont;
                 m.FontSize = 12.5;
                 var item = MenuStyles.Item(t);
-                var up = new MenuItem { Header = MenuLabel("Переместить выше"), Style = item, IsEnabled = index > 0 };
+                var up = new MenuItem { Header = "Переместить выше", Style = item, IsEnabled = index > 0 };
                 up.Click += (a, b) => { if (act.MoveCard != null) act.MoveCard(id, -1); };
-                var down = new MenuItem { Header = MenuLabel("Переместить ниже"), Style = item, IsEnabled = index < count - 1 };
+                var down = new MenuItem { Header = "Переместить ниже", Style = item, IsEnabled = index < count - 1 };
                 down.Click += (a, b) => { if (act.MoveCard != null) act.MoveCard(id, 1); };
                 m.Items.Add(up);
                 m.Items.Add(down);
                 if (!string.IsNullOrEmpty(s.Url) && act.OpenUrl != null)
                 {
                     string url = s.Url;
-                    var quota = new MenuItem { Header = MenuLabel("Открыть страницу лимитов"), Style = item };
+                    var quota = new MenuItem { Header = "Открыть страницу лимитов", Style = item };
                     quota.Click += (a, b) => act.OpenUrl(url);
                     m.Items.Add(quota);
                 }
@@ -150,18 +177,6 @@ namespace LimitsWidget
                 m.IsOpen = true;
             };
             return grip;
-        }
-
-        // Подпись пункта меню с отступом под галочку — как у пунктов главного меню.
-        static FrameworkElement MenuLabel(string text)
-        {
-            var g = new Grid();
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var label = new TextBlock { Text = text };
-            Grid.SetColumn(label, 1);
-            g.Children.Add(label);
-            return g;
         }
 
         // Одна карточка: скруглённая подложка с рамкой и тенью.
@@ -189,6 +204,18 @@ namespace LimitsWidget
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            if (act.ToggleLayout != null)
+            {
+                bool tabs = act.Layout == WidgetLayout.Tabs;
+                var toggle = IconButton("", tabs ? "Показать ленту" : "Показать вкладки", t, 26, 13);
+                toggle.Content = new Path { Width = 14, Height = 14, Stretch = Stretch.Uniform, Stroke = t.Text2, StrokeThickness = 1.3,
+                    Data = Geometry.Parse(tabs ? "M1,1 H15 V6 H1 Z M1,9 H15 V14 H1 Z" : "M1,4 H5 L6,2 H14 V13 H1 Z M2,5 H13") };
+                toggle.Click += (s, e) => act.ToggleLayout();
+                Grid.SetColumn(toggle, 1);
+                g.Children.Add(toggle);
+            }
+
             var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             titles.Children.Add(new TextBlock { Text = "Лимиты нейросетей", FontFamily = DisplayFont, FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = t.Text });
             string sub = busy ? "обновление…" : updatedAt.HasValue ? "обновлено " + Fmt.Clock(updatedAt.Value) : "загрузка…";
@@ -198,7 +225,7 @@ namespace LimitsWidget
             var refresh = IconButton("", "Обновить сейчас", t, 28, 13);
             refresh.IsEnabled = !busy;
             if (act.Refresh != null) refresh.Click += (s, e) => act.Refresh();
-            Grid.SetColumn(refresh, 1);
+            Grid.SetColumn(refresh, 2);
             g.Children.Add(refresh);
 
             if (act.CycleTheme != null)
@@ -209,7 +236,7 @@ namespace LimitsWidget
                     : "Тема: как в Windows — нажмите для светлой";
                 var themeBtn = IconButton(tg, tt, t, 28, 13);
                 themeBtn.Click += (s, e) => act.CycleTheme();
-                Grid.SetColumn(themeBtn, 2);
+                Grid.SetColumn(themeBtn, 3);
                 g.Children.Add(themeBtn);
             }
 
@@ -225,20 +252,20 @@ namespace LimitsWidget
                     pg.RenderTransform = new RotateTransform(-45);
                 }
                 pin.Click += (s, e) => act.TogglePin();
-                Grid.SetColumn(pin, 3);
+                Grid.SetColumn(pin, 4);
                 g.Children.Add(pin);
             }
 
             var more = IconButton("\uE712", "Меню", t, 28, 13);
             if (act.Menu != null) more.Click += (s, e) => act.Menu(more);
-            Grid.SetColumn(more, 4);
+            Grid.SetColumn(more, 5);
             g.Children.Add(more);
 
             if (act.Minimize != null)
             {
                 var min = IconButton("\uE921", "Свернуть в трей", t, 28, 13);
                 min.Click += (s, e) => act.Minimize();
-                Grid.SetColumn(min, 5);
+                Grid.SetColumn(min, 6);
                 g.Children.Add(min);
             }
             return g;
@@ -254,7 +281,7 @@ namespace LimitsWidget
             head.Children.Add(Badge(s.Id, t));
 
             // Шапка (как в утверждённом образце): значок · имя (сжимается с многоточием) · тариф (только имя, источник — в подсказке)
-            // · одна стрелка «открыть» на страницу профиля/подписки · статус/время. Страница лимитов — в меню карточки и в «⋯».
+            // · одна стрелка «открыть» на страницу профиля/подписки · статус/время. Страница лимитов — в меню ручки и диалоге «Подписки…».
             var title = new ShrinkFirstPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(9, 0, 8, 0) };
             string name = s.Title ?? s.Id;
             title.Children.Add(new TextBlock { Text = name, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = t.Text, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = name });
@@ -344,15 +371,6 @@ namespace LimitsWidget
             foreach (var x in s.Extras)
                 if (!x.ExpiresAt.HasValue || !Fmt.NotAfter(x.ExpiresAt.Value, now)) list.Add(x);
             return list;
-        }
-
-        // Пункты «Страница лимитов · <сервис>» для общего меню (кнопка «⋯» и правый щелчок по карточке) — доступны с клавиатуры.
-        public static List<KeyValuePair<string, string>> QuotaPages(IList<ServiceSnapshot> snaps)
-        {
-            var res = new List<KeyValuePair<string, string>>();
-            foreach (var s in snaps)
-                if (!string.IsNullOrEmpty(s.Url)) res.Add(new KeyValuePair<string, string>("Страница лимитов · " + (s.Title ?? s.Id), s.Url));
-            return res;
         }
 
         static string HostOf(string url)
@@ -823,50 +841,23 @@ namespace LimitsWidget
             return tip;
         }
 
-        static FrameworkElement Badge(string id, Theme t)
+        internal static FrameworkElement Badge(string id, Theme t)
         {
-            Brush bg;
-            Brush fg = Brushes.White;
-            string glyph;
-            FontFamily ff = UiFont;
-            double size = 11.5;
+            string path = ProviderLogo.PathData(id);
+            Color background;
             switch (id)
             {
-                case "claude": bg = Theme.B("#FFD97757"); glyph = "✳"; ff = SymbolFont; size = 12; break;
-                case "kimi": bg = Theme.B("#FF2F6BFF"); glyph = "K"; break;
-                case "antigravity": bg = new LinearGradientBrush(Theme.C("#FF4285F4"), Theme.C("#FF9B51E0"), 45); glyph = "A"; break;
-                case "codex": return GptBadge();
-                default: bg = Theme.B("#FF888888"); glyph = "?"; break;
+                case "codex": background = Theme.C("#FF129977"); break;
+                case "claude": background = Theme.C("#FFBA6549"); break;
+                case "kimi": background = Theme.C("#FF273759"); break;
+                case "antigravity": background = Theme.C("#FF423E8C"); break;
+                default: background = t.Muted.Color; break;
             }
-            var badge = new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(6), Background = bg, VerticalAlignment = VerticalAlignment.Center };
-            badge.Child = new TextBlock { Text = glyph, FontFamily = ff, FontSize = size, FontWeight = FontWeights.SemiBold, Foreground = fg, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var badge = new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(5), Background = new SolidColorBrush(background),
+                VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(3) };
+            badge.Child = path != null ? (UIElement)new Path { Data = Geometry.Parse(path), Fill = Brushes.White, Stretch = Stretch.Uniform }
+                : new TextBlock { Text = string.IsNullOrEmpty(id) ? "?" : id.Substring(0, 1).ToUpperInvariant(), Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center };
             return badge;
-        }
-
-        // Узел в духе знака OpenAI: шесть переплетённых капсул, повёрнутых через 60°, на зелёном фоне ChatGPT.
-        static FrameworkElement GptBadge()
-        {
-            var knot = new GeometryGroup { FillRule = FillRule.Nonzero };
-            for (int k = 0; k < 6; k++)
-            {
-                // лепесток вынесен от центра (в середине остаётся окно) и сдвинут вбок — отсюда «переплетение»
-                var petal = new RectangleGeometry(new Rect(11 - 2.3 + 1.35, 11 - 8.9, 4.6, 7.0), 2.3, 2.3);
-                petal.Transform = new RotateTransform(k * 60, 11, 11);
-                knot.Children.Add(petal);
-            }
-            knot.Freeze();
-            var canvas = new Canvas { Width = 22, Height = 22 };
-            canvas.Children.Add(new Path { Data = knot, Stroke = Brushes.White, StrokeThickness = 1.2, StrokeLineJoin = PenLineJoin.Round });
-            return new Border
-            {
-                Width = 22,
-                Height = 22,
-                CornerRadius = new CornerRadius(6),
-                Background = Theme.B("#FF10A37F"),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = canvas,
-                ClipToBounds = true
-            };
         }
 
         static TextBlock Small(string text, Brush brush, Thickness margin)

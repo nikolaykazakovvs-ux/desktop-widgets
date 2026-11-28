@@ -1,0 +1,125 @@
+name: Limits · Windows and macOS
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/limits-cross-platform.yml'
+      - 'xplat/**'
+      - 'shared/**'
+      - 'telemetry/**'
+  push:
+    paths:
+      - '.github/workflows/limits-cross-platform.yml'
+      - 'xplat/**'
+      - 'shared/**'
+      - 'telemetry/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  limits:
+    name: Limits · ${{ matrix.rid }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            rid: win-x64
+          - runner: macos-15
+            rid: osx-arm64
+          - runner: macos-15-intel
+            rid: osx-x64
+    env:
+      DOTNET_NOLOGO: 'true'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install contract validator
+        run: python -m pip install --disable-pip-version-check -r telemetry/tests/requirements.txt
+      - name: Run native .NET tests
+        env:
+          XPLAT_CONTRACT_OUT: ${{ runner.temp }}/limits-contract
+        run: dotnet run --project xplat/Limits.Tests -c Release
+      - name: Validate snapshots from tests
+        run: python xplat/scripts/validate_contract.py "${{ runner.temp }}/limits-contract"
+
+      - name: Package Windows app and run the extracted GUI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'Limits-win-x64.zip'
+          ./xplat/scripts/package-windows.ps1 -Destination $zip
+          $installed = Join-Path $env:RUNNER_TEMP 'Limits smoke test'
+          Expand-Archive -LiteralPath $zip -DestinationPath $installed
+          $start = [Diagnostics.ProcessStartInfo]::new()
+          $start.FileName = Join-Path $installed 'LimitsXplat.exe'
+          $start.UseShellExecute = $false
+          $arguments = @('--selftest', "$env:RUNNER_TEMP/limits-selftest", '--selftest-seconds', '3',
+                         '--fixture-usage', (Resolve-Path xplat/fixtures/claude-get-usage.json).Path,
+                         '--telemetry-dir', "$env:RUNNER_TEMP/limits-telemetry", '--config-dir', "$env:RUNNER_TEMP/limits-config")
+          foreach ($arg in $arguments) { $start.ArgumentList.Add($arg) }
+          $app = [Diagnostics.Process]::Start($start)
+          try {
+            if (-not $app.WaitForExit(240000)) { $app.Kill($true); throw 'GUI self-test timed out' }
+            if ($app.ExitCode -ne 0) { throw "GUI self-test failed ($($app.ExitCode))" }
+          } finally { $app.Dispose() }
+
+      - name: Package Mac app and run the extracted bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/Лимиты.app"
+          rid="${{ matrix.rid }}"
+          xplat/scripts/package-macos.sh "$app" "$rid"
+          archive="$RUNNER_TEMP/Limits-$rid.zip"
+          ditto -c -k --keepParent "$app" "$archive"
+          target="$RUNNER_TEMP/Limits smoke test"
+          mkdir -p "$target"
+          ditto -x -k "$archive" "$target"
+          /usr/bin/codesign --verify --deep --strict "$target/Лимиты.app"
+          open -n -W "$target/Лимиты.app" --args \
+            --selftest "$RUNNER_TEMP/limits-selftest" --selftest-seconds 3 \
+            --fixture-usage "$GITHUB_WORKSPACE/xplat/fixtures/claude-get-usage.json" \
+            --telemetry-dir "$RUNNER_TEMP/limits-telemetry" --config-dir "$RUNNER_TEMP/limits-config"
+
+      - name: Check GUI report and published quota contract
+        shell: bash
+        run: |
+          python - "${{ runner.temp }}/limits-selftest" <<'PY'
+          import json, pathlib, sys
+          result = pathlib.Path(sys.argv[1])
+          report = json.loads((result / "report.json").read_text(encoding="utf-8"))
+          checks = report["checks"]
+          required = {"cli_collect_claude", "window_visible", "tray_created", "tray_toggle_card"}
+          assert required <= {item["name"] for item in checks}
+          assert all(item["pass"] for item in checks), report
+          assert not report.get("exception"), report
+          assert (result / "card.png").stat().st_size > 0
+          PY
+          python xplat/scripts/validate_contract.py "${{ runner.temp }}/limits-selftest/quotas-snapshot.json"
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Limits-${{ matrix.rid }}
+          path: ${{ runner.temp }}/Limits-${{ matrix.rid }}.zip
+          if-no-files-found: error
+      - name: Upload GUI checks
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Checks-${{ matrix.rid }}
+          path: ${{ runner.temp }}/limits-selftest
+          if-no-files-found: ignore

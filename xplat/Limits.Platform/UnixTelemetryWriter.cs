@@ -51,7 +51,7 @@ namespace DesktopWidgets.Limits.Platform
             uid = UnixStat.EffectiveUid;
             if (mode == "fixture")
             {
-                var live = new List<string> { AppPaths.StandardTelemetryDirectory() };
+                var live = new List<string> { AppPaths.StandardTelemetryDirectory(), AppPaths.LocalTelemetryDirectory() };
                 string env = Environment.GetEnvironmentVariable("DESKTOP_WIDGETS_TELEMETRY_DIR");
                 if (!string.IsNullOrEmpty(env) && Path.IsPathRooted(env)) live.Add(env);
                 string canonical = Canonical(directory);

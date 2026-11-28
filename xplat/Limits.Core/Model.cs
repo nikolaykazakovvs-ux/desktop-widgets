@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using DesktopWidgets.Limits.Providers;
 
 namespace DesktopWidgets.Limits.Core
 {
@@ -16,6 +17,7 @@ namespace DesktopWidgets.Limits.Core
         public DateTime? ResetsAt;     // время сброса
         public string Note;
         public string Tip;
+        public List<ExtraPart> Parts;
         public bool Placeholder;
     }
 
@@ -27,7 +29,7 @@ namespace DesktopWidgets.Limits.Core
 
     public sealed class ExtraItem
     {
-        public string Label, Value, Detail, Tip;
+        public string Icon, Label, Value, Detail, Tip;
         public string Accent;          // "info" | "warn" | "ok" | "danger" | "neutral"
         public double? Fill;
         public List<ExtraPart> Parts;
@@ -43,7 +45,14 @@ namespace DesktopWidgets.Limits.Core
         public string StatusText, Message, ActionId, ActionLabel;
         public DateTime? DataTime;
         public bool Attention;
+        public bool AutoPlanIsLevel;
+        public List<string> Notes = new List<string>();
         public long Generation;
+        public CodexTokenActivity Activity;
+        // Local cache identity only. The telemetry projection does not include this value.
+        public string AccountScope { get; internal set; }
+        public bool ForgetLastGood { get; internal set; }
+        internal List<double[]> CreditHistory;
         public List<ExtraItem> Extras = new List<ExtraItem>();
         public List<LimitBar> Bars = new List<LimitBar>();
 
@@ -52,6 +61,7 @@ namespace DesktopWidgets.Limits.Core
             var c = (ServiceSnapshot)MemberwiseClone();
             c.Extras = Extras.ToList();
             c.Bars = Bars.ToList();
+            c.Notes = Notes.ToList();
             return c;
         }
     }
@@ -64,13 +74,33 @@ namespace DesktopWidgets.Limits.Core
         public string Plan;            // ручное имя тарифа
         public string Url, ProfileUrl;
         public string Command;         // путь к CLI, если его нет в PATH
+        public bool StartServer = true;
         public int TimeoutSeconds = 45;
         public int MaxProcesses;       // Windows: лимит процессов в Job; на macOS/Linux пока не поддерживается
+        public ServiceConfig Clone() => (ServiceConfig)MemberwiseClone();
 
         public static ServiceConfig ClaudeDefaults() => new ServiceConfig
         {
             Id = "claude", Title = "Claude Code",
             Url = "https://claude.ai/settings/usage", ProfileUrl = "https://claude.ai/settings/billing"
+        };
+
+        public static ServiceConfig CodexDefaults() => new ServiceConfig
+        {
+            Id = "codex", Title = "Codex",
+            Url = "https://chatgpt.com/codex/settings/usage", ProfileUrl = "https://chatgpt.com/#settings/Account"
+        };
+
+        public static ServiceConfig KimiDefaults() => new ServiceConfig
+        {
+            Id = "kimi", Title = "Kimi", TimeoutSeconds = 15,
+            ProfileUrl = "https://www.kimi.com/membership/subscription"
+        };
+
+        public static ServiceConfig AntigravityDefaults() => new ServiceConfig
+        {
+            Id = "antigravity", Title = "Antigravity", TimeoutSeconds = 15,
+            ProfileUrl = "https://myaccount.google.com/payments-and-subscriptions"
         };
     }
 

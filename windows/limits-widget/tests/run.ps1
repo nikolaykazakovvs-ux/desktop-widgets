@@ -36,6 +36,8 @@ if ($LASTEXITCODE -ne 0) { throw 'FakeClaude compilation failed' }
 
 $sources = @(Get-ChildItem -LiteralPath $src -Recurse -Filter '*.cs' | Sort-Object FullName | ForEach-Object { $_.FullName })
 $sources += Join-Path $repo 'telemetry\publisher-shared\TelemetrySnapshotWriter.cs'
+$sources += Get-ChildItem -LiteralPath (Join-Path $repo 'shared\limits-menu') -Filter '*.cs' | Sort-Object FullName | ForEach-Object { $_.FullName }
+$sources += Get-ChildItem -LiteralPath (Join-Path $repo 'shared\limits-providers') -Filter '*.cs' | Sort-Object FullName | ForEach-Object { $_.FullName }
 $sources += Join-Path $PSScriptRoot 'LimitsTests.cs'
 $exe = Join-Path $full 'LimitsTests.exe'
 & $csc @common '/target:exe' '/main:LimitsWidget.LimitsTests' "/out:$exe" "/win32manifest:$(Join-Path $widget 'app.manifest')" @refs @sources

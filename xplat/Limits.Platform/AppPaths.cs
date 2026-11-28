@@ -13,18 +13,14 @@ namespace DesktopWidgets.Limits.Platform
         public static string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     }
 
-    // Стандартные каталоги ОС. Каталог телеметрии выбирается как в контракте: аргумент → DESKTOP_WIDGETS_TELEMETRY_DIR → стандартный.
-    //   Windows: %LOCALAPPDATA%\DesktopWidgets\telemetry           (как у WPF-версии и в docs/ai-telemetry-contract.md)
-    //   macOS:   ~/Library/Application Support/DesktopWidgets/telemetry   (предложение; требует согласования с Bridge/S.I.G.M.A.)
-    //   Linux:   $XDG_STATE_HOME или ~/.local/state, затем DesktopWidgets/telemetry
+    // Файл Avalonia по умолчанию лежит рядом с её настройками, отдельно от пути WPF и Bridge.
     public sealed class AppPaths : IAppPaths
     {
-        readonly string telemetryOverride, configOverride;
-
         public AppPaths(string telemetryDir = null, string configDir = null)
         {
-            telemetryOverride = telemetryDir;
-            configOverride = configDir;
+            ConfigDirectory = configDir ?? Path.Combine(StandardRoot(), "limits-xplat");
+            string selected = telemetryDir ?? Environment.GetEnvironmentVariable("DESKTOP_WIDGETS_TELEMETRY_DIR");
+            TelemetryDirectory = string.IsNullOrEmpty(selected) ? LocalTelemetryDirectory() : selected;
         }
 
         public static string StandardRoot()
@@ -40,19 +36,9 @@ namespace DesktopWidgets.Limits.Platform
         }
 
         public static string StandardTelemetryDirectory() => Path.Combine(StandardRoot(), "telemetry");
-
-        public string TelemetryDirectory
-        {
-            get
-            {
-                if (!string.IsNullOrEmpty(telemetryOverride)) return telemetryOverride;
-                string env = Environment.GetEnvironmentVariable("DESKTOP_WIDGETS_TELEMETRY_DIR");
-                return string.IsNullOrEmpty(env) ? StandardTelemetryDirectory() : env;
-            }
-        }
-
-        // Прототип хранит настройки отдельно от WPF-версии, чтобы не трогать её config.json/state.json.
-        public string ConfigDirectory => !string.IsNullOrEmpty(configOverride) ? configOverride : Path.Combine(StandardRoot(), "limits-xplat");
+        public static string LocalTelemetryDirectory() => Path.Combine(StandardRoot(), "limits-xplat", "telemetry");
+        public string TelemetryDirectory { get; }
+        public string ConfigDirectory { get; }
 
         public IEnumerable<string> ClaudeDesktopHistoryCandidates()
         {

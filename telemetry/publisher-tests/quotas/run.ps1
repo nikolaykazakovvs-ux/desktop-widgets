@@ -11,6 +11,8 @@ $refs = @('System.dll','System.Core.dll','System.Xml.dll','System.Xaml.dll','Sys
 $refs += @('WindowsBase.dll','PresentationCore.dll','PresentationFramework.dll') | ForEach-Object { Join-Path $fw "WPF\$_" }
 $src = Get-ChildItem -LiteralPath (Join-Path $repo 'windows\limits-widget\src') -Filter '*.cs' -Recurse | ForEach-Object { $_.FullName }
 $src += Join-Path $repo 'telemetry\publisher-shared\TelemetrySnapshotWriter.cs'
+$src += Get-ChildItem -LiteralPath (Join-Path $repo 'shared\limits-menu') -Filter '*.cs' | Sort-Object FullName | ForEach-Object { $_.FullName }
+$src += Get-ChildItem -LiteralPath (Join-Path $repo 'shared\limits-providers') -Filter '*.cs' | Sort-Object FullName | ForEach-Object { $_.FullName }
 $src += Join-Path $PSScriptRoot 'QuotasHarness.cs'
 $exe = Join-Path $full 'QuotasHarness.exe'
 & (Join-Path $fw 'csc.exe') @('/nologo','/target:exe','/main:LimitsWidget.QuotasHarness','/langversion:5',"/out:$exe") ($refs | ForEach-Object { "/r:$_" }) $src

@@ -32,6 +32,8 @@ namespace DesktopWidgets.Limits.Core
         public IReadOnlyList<string> Args = Array.Empty<string>();
         public int TimeoutMs = 45000;
         public int MaxProcesses;                       // 0 — без лимита
+        public string WorkingDirectory;
+        public bool TerminateOnDispose;
         public IReadOnlyList<string> DropEnvPrefixes = Array.Empty<string>();   // напр. CLAUDE, ANTHROPIC
     }
 

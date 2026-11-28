@@ -9,6 +9,7 @@
     <PackageReference Include="xunit.v3" Version="4.0.2" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\Limits.App\Limits.App.csproj" />
     <ProjectReference Include="..\Limits.Core\Limits.Core.csproj" />
     <ProjectReference Include="..\Limits.Platform\Limits.Platform.csproj" />
   </ItemGroup>

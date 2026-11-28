@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Прототип UI «Лимитов» на Avalonia: одно приложение для Windows, macOS и Linux. -->
+  <!-- UI «Лимитов» на Avalonia: одно приложение для Windows, macOS и Linux. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <RootNamespace>DesktopWidgets.Limits.App</RootNamespace>

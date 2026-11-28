@@ -1,5 +1,7 @@
 # Лимиты нейросетей 1.1.0 / AI Limits 1.1.0
 
+Изменения меню в рабочей версии для Windows и Mac описаны в [ревью паритета](limits-widget-parity.md).
+
 [На главную (RU)](../README.ru.md) · [Main README (EN)](../README.md) · [Страница проекта](https://nikolaykazakovvs-ux.github.io/desktop-widgets/) · [Пререлиз v0.2.0](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.2.0)
 
 Самостоятельный десктоп-виджет для Windows 10/11 x64 (.NET Framework 4.8, C# 5 / WPF). Показывает подписочные окна использования, время сброса, кредиты, дополнительный расход и статистику токенов для **Claude Code**, **Kimi Code**, **Antigravity** и **GPT / Codex**.

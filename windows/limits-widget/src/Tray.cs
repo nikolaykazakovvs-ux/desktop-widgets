@@ -21,10 +21,16 @@ namespace LimitsWidget
         string drawnKey, tip;
 
         public event Action LeftClick, RightClick;
+        public event Action<Point> PointerMoved;
 
         public TrayIcon()
         {
             icon.Text = "Лимиты нейросетей";
+            icon.MouseMove += (s, e) =>
+            {
+                var moved = PointerMoved;
+                if (moved != null) moved(Forms.Cursor.Position);
+            };
             icon.MouseClick += (s, e) =>
             {
                 Action h = e.Button == Forms.MouseButtons.Left ? LeftClick : e.Button == Forms.MouseButtons.Right ? RightClick : null;

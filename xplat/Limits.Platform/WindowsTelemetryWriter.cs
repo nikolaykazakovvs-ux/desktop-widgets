@@ -66,7 +66,7 @@ namespace DesktopWidgets.Limits.Platform.WindowsTelemetry
             {
                 string standardLive = Path.GetFullPath(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DesktopWidgets", "telemetry"));
                 string configuredLive = Environment.GetEnvironmentVariable("DESKTOP_WIDGETS_TELEMETRY_DIR");
-                var roots = new List<string> { standardLive };
+                var roots = new List<string> { standardLive, AppPaths.LocalTelemetryDirectory() };
                 if (!string.IsNullOrEmpty(configuredLive) && Path.IsPathRooted(configuredLive)) roots.Add(Path.GetFullPath(configuredLive));
                 fixtureLiveRoots = roots.ToArray();
                 AssertFixtureLiveGuard();

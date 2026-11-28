@@ -62,8 +62,12 @@ try {
             $isolatedBuildRoot = Join-Path $staging 'limits-build-tree'
             $isolatedLimitsDir = Join-Path $isolatedBuildRoot 'windows\limits-widget'
             $isolatedSharedDir = Join-Path $isolatedBuildRoot 'telemetry\publisher-shared'
+            $isolatedProviderDir = Join-Path $isolatedBuildRoot 'shared\limits-providers'
+            $isolatedMenuDir = Join-Path $isolatedBuildRoot 'shared\limits-menu'
             New-Item -ItemType Directory -Path $isolatedLimitsDir -Force | Out-Null
             New-Item -ItemType Directory -Path $isolatedSharedDir -Force | Out-Null
+            New-Item -ItemType Directory -Path $isolatedProviderDir -Force | Out-Null
+            New-Item -ItemType Directory -Path $isolatedMenuDir -Force | Out-Null
 
             foreach ($item in @('app.manifest', 'build.ps1', 'config.example.json', 'START-HERE.txt', 'assets', 'tools', 'src')) {
                 $srcItem = Join-Path $limitsSourceDir $item
@@ -76,6 +80,9 @@ try {
             $buildPs1Text = [IO.File]::ReadAllText($stagedBuildPs1, [Text.Encoding]::UTF8)
             [IO.File]::WriteAllText($stagedBuildPs1, $buildPs1Text, [Text.UTF8Encoding]::new($true))
             Copy-Item -LiteralPath (Join-Path $root 'telemetry\publisher-shared\TelemetrySnapshotWriter.cs') -Destination (Join-Path $isolatedSharedDir 'TelemetrySnapshotWriter.cs') -Force
+            Get-ChildItem -LiteralPath (Join-Path $root 'shared\limits-providers') -Filter '*.cs' |
+                Copy-Item -Destination $isolatedProviderDir -Force
+            Get-ChildItem -LiteralPath (Join-Path $root 'shared\limits-menu') -Filter '*.cs' | Copy-Item -Destination $isolatedMenuDir
 
             & (Join-Path $isolatedLimitsDir 'build.ps1')
             $builtLimitsExe = Join-Path $isolatedLimitsDir 'LimitsWidget.exe'
