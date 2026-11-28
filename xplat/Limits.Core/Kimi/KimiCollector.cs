@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -165,6 +166,8 @@ namespace DesktopWidgets.Limits.Core.Kimi
             var quota = KimiUsage.ParseServer(usage, out _);
             if (quota == null)
             {
+                snapshot.NetworkFailure = Json.Num(Json.Get(usage, "data.status")) is 502 or 503 or 504
+                    || ProviderConnection.Failed(Json.Get(usage, "data.message") as string);
                 SetStatus(snapshot, SvcStatus.Error, "лимиты недоступны", "Kimi Code не вернул данные о лимитах.");
                 ReadUserInfo(origin, token, budget, snapshot, service);
                 return;
@@ -216,8 +219,9 @@ namespace DesktopWidgets.Limits.Core.Kimi
             using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(origin, path));
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             using var response = http.Send(request, budget);
-            if (path == KimiUsage.UsagePath && response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
-                return Json.Parse("""{"data":{"kind":"error","status":401}}""");
+            if (path == KimiUsage.UsagePath && !response.IsSuccessStatusCode)
+                return new Dictionary<string, object> { ["data"] = new Dictionary<string, object>
+                    { ["kind"] = "error", ["status"] = (int)response.StatusCode } };
             if (!response.IsSuccessStatusCode) return null;
             return Json.TryParse(response.Content.ReadAsStringAsync(budget).GetAwaiter().GetResult());
         }

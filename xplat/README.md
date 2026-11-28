@@ -1,111 +1,89 @@
-# Кроссплатформенный прототип «Лимитов» (Avalonia)
+# «Лимиты нейросетей» для Windows и macOS
 
-Статус: **прототип для решения о полном переносе**. Работающая WPF-версия в `windows/limits-widget` не изменена и остаётся основной. Прототип не входит в выпуски.
+Виджет показывает окна расхода Claude Code, GPT / Codex, Kimi Code и Antigravity. Версия v0.3.0 поставляется со встроенным .NET и интерфейсом на русском языке.
 
-Одно приложение на C# / .NET 10 / Avalonia 12.1.5 для Windows, macOS и Linux. Один реальный провайдер — **Claude Code**: тот же порядок опроса, что в WPF-версии (`get_usage` через stream-json → `claude -p "/usage"` → история приложения Claude при отсутствии входа).
+## Установка и первый запуск
 
-![Карточка на macOS, тестовые данные](docs/card-macos-fixture.png)
+| Компьютер | Архив v0.3.0 | Что открыть |
+| --- | --- | --- |
+| Windows x64 | [Limits-win-x64.zip](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.3.0/Limits-win-x64.zip) | Распакуйте архив и откройте `LimitsXplat.exe`. Для переноса настроек WPF сначала выполните команду из следующего раздела. |
+| Mac с чипом Apple | [Limits-osx-arm64.zip](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.3.0/Limits-osx-arm64.zip) | Распакуйте архив, перенесите `Лимиты.app` в «Программы» и откройте в Finder. |
+| Mac с процессором Intel | [Limits-osx-x64.zip](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.3.0/Limits-osx-x64.zip) | Распакуйте архив, перенесите `Лимиты.app` в «Программы» и откройте в Finder. |
 
-Настоящий рендер приложения на macOS 26.2. Данные тестовые (`fixtures/claude-get-usage.json`).
+Какой у Mac процессор, можно посмотреть в меню Apple → «Об этом Mac». Сборки для Mac имеют подпись ad hoc без нотаризации Apple. Исполняемый файл для Windows без цифровой подписи. [Страница релиза](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.3.0).
 
-## Устройство
+При первом запуске выберите **«Подписки…»** в карточке или меню значка. Включите сбор для нужных провайдеров. В чистой установке все источники выключены. Видимость карточки и разрешение на опрос задаются отдельно. Для авторизации используется установленное приложение провайдера или его CLI.
 
-| Проект | Что внутри | Зависимости от ОС |
-|---|---|---|
-| `Limits.Core` | Модели, JSON (формат WPF байт в байт), разбор ответов Claude, проекция в контракт `quotas-snapshot` 1.0.0, геометрия размещения на мониторах, интерфейсы (`Ports.cs`) | Нет |
-| `Limits.Platform` | Пути ОС, поиск и запуск CLI, писатели снимка (Windows — ACL, macOS/Linux — права POSIX), детектор сна | Выбор во время выполнения |
-| `Limits.App` | Окно-карточка, значок в трее или строке меню, самопроверка `--selftest` | Avalonia |
-| `Limits.Tests` | 33 теста xUnit v3 | Платформенные тесты идут на той ОС, где запущены |
+### Перенос настроек классического WPF-виджета
 
-Ядро не запускает процессы и не знает путей ОС. Всё это приходит через `IProcessRunner`, `ITelemetrySink` и `IAppPaths`.
+Если хотите перенести настройки Windows-виджета на .NET Framework 4.8, **до первого открытия нового приложения** запустите команду из папки распакованного v0.3.0. Подставьте каталог WPF с прежними `config.json` или `state.json`.
 
-## Контракт с Bridge и S.I.G.M.A.
-
-- **Формат файла не изменился.** `QuotasProjection` перенесён из `TelemetryPublisher.cs` без изменений логики: те же поля, порядок ключей, статусы и запрет экспорта подписей, тарифа и данных аккаунта. Снимки прототипа проходят `telemetry/tests/contract.py` — тот же валидатор, что у WPF-версии.
-- **Каталог выбирается как в контракте:** `--telemetry-dir` → `DESKTOP_WIDGETS_TELEMETRY_DIR` → стандартный каталог.
-  - На Windows стандартный каталог прежний: `%LOCALAPPDATA%\DesktopWidgets\telemetry`.
-  - На macOS — `~/Library/Application Support/DesktopWidgets/telemetry`, на Linux — `$XDG_STATE_HOME/DesktopWidgets/telemetry`. Это **предложение**: в контракте пути для macOS и Linux пока не описаны.
-- **Защита файла.** Windows — копия ACL-писателя на API .NET 10. macOS/Linux:
-  - каталог 0700, файл 0600, владелец — текущий пользователь;
-  - символьные ссылки не допускаются;
-  - запись атомарная: временный файл (`O_EXCL`), `fsync` и `rename(2)`;
-  - один writer на файл через `flock`;
-  - fixture-режим не пишет в живой каталог.
-- **Особенность, перенесённая из WPF без изменений.** `get_usage` не сообщает время наблюдения, поэтому окна Claude из этого пути публикуются как `unknown`, а провайдер — как `partial`. Проценты с неподтверждённым временем в телеметрию не попадают.
-
-## Проверено на macOS (MacBook Pro, Apple Silicon, macOS 26.2), 08.11.2026
-
-Самопроверка в реальном окне — `scripts/selftest-unix.sh`, с настоящим `claude` 2.1.319:
-
-| Проверка | Итог | Подробности |
-|---|---|---|
-| Запуск CLI | ✅ | `claude` найден в `~/.local/bin`; `get_usage` за 1,2–1,8 с; тариф из `auth status --json` |
-| Окно | ✅ | Без рамки, перетаскивание, «поверх окон» включается и выключается, правый верхний угол рабочей области |
-| Трей (строка меню) | ✅ | Значок и меню из 5 пунктов; показ и скрытие карточки; приложение не появляется в Dock |
-| Мониторы | ✅ частично | Позиция на отключённом мониторе возвращается в видимую область; размер считается в координатах экрана (`DesktopScaling`), а не Retina-пикселях. Настоящий второй монитор не проверялся — у Mac один дисплей; логика покрыта тестами (отрицательные координаты, окно на двух мониторах, отключение) |
-| Сон и пробуждение | ✅ имитация | Процесс заморожен на 40 с (`SIGSTOP`): пробуждение обнаружено, выполнен повторный опрос. Настоящий сон Mac не включался: удалённый доступ к машине мог пропасть |
-| Телеметрия | ✅ | `quotas-snapshot.json` с правами 0600 в каталоге 0700, проходит валидатор контракта |
-| Тесты | ✅ | 33 из 33 |
-
-### Память и размер (macOS arm64)
-
-| Сборка | Объём на диске (ZIP) | phys_footprint* | RSS |
-|---|---|---|---|
-| Framework-dependent (`dotnet LimitsXplat.dll`) | — (нужен .NET 10) | 85–91 МБ | 145–172 МБ |
-| Self-contained | 111 МБ (43 МБ) | — | — |
-| Self-contained + trimming (обрезка неиспользуемого кода) | 45 МБ (19 МБ) | **72 МБ** | 143–148 МБ |
-
-\* phys_footprint — то, что показывает «Мониторинг системы»; RSS (Resident Set Size — резидентная память) включает общие системные библиотеки. Управляемая куча — 2,5–2,8 МБ, то есть почти всё занимают движок отрисовки Skia, рантайм и шрифты.
-
-Self-contained + trimming для Windows x64 без `.pdb` — 45 МБ (ZIP 20 МБ). Сравнения с WPF на одной машине нет: WPF не запускается на Mac.
-
-## Windows и Linux
-
-Здесь сборки не запускались. Готовый CI лежит в `xplat/ci/xplat-ci.yml`. Он не в `.github/workflows/`: у токена агента нет права `workflow` на изменение workflow-файлов, поэтому перенести его туда должен владелец репозитория. CI выполняет на `windows-latest`, `macos-latest` и `ubuntu-latest`:
-
-- сборку;
-- тесты, включая перенесённый Windows-писатель с ACL;
-- проверку контракта;
-- самопроверку окна и трея на тестовых данных. На Linux она под Xvfb и информационная: трею нужен StatusNotifier host.
-
-## Что потребуется адаптировать при полном переносе
-
-**Обязательно**
-
-1. **Общий писатель телеметрии.** `Limits.Platform/WindowsTelemetryWriter.cs` — временная копия `telemetry/publisher-shared/TelemetrySnapshotWriter.cs`. Нужен один файл с `#if NETFRAMEWORK` или полный переход WPF на .NET 10.
-2. **Пути macOS и Linux в контракт.** Согласовать стандартный каталог с Bridge и S.I.G.M.A. и вписать его в `docs/ai-telemetry-contract.md`. Сейчас контракт описывает только `%LOCALAPPDATA%`.
-3. **Остальные провайдеры.** Codex (`codex app-server`), Kimi (локальный сервер, реестр экземпляров, свой `kimi web`), Antigravity (`agy`, `/credits`). Пути их файлов и реестров на macOS и Linux нужно найти и проверить на реальных установках.
-4. **Лимит процессов.** Windows Job с `maxProcesses` (ограничивает `agy`) не перенесён. На macOS/Linux аналога нет: нужны группа процессов, `setrlimit(RLIMIT_NPROC)` или отказ от лимита. Сейчас дерево завершается целиком по тайм-ауту.
-5. **UI.** Перенести всю карточку: статистику Codex, всплывающее окно активности, диалог «Подписки…», ссылки, кнопку входа, темы, масштаб, прозрачность и закрепление. В прототипе — только просмотр Claude.
-6. **Горячая клавиша** `Ctrl+Alt+L`. Глобальных горячих клавиш в Avalonia нет: на Windows — `RegisterHotKey`, на macOS — Carbon `RegisterEventHotKey` или `NSEvent` monitor (нужно разрешение «Универсальный доступ»), на Linux — зависит от окружения.
-7. **Автозапуск.** Windows — реестр `Run`, macOS — LaunchAgent или `SMAppService`, Linux — `~/.config/autostart`.
-8. **Поставка и подпись.**
-   - macOS: `.app`-бандл (`Info.plist`, `LSUIElement`), подпись Developer ID и нотаризация — иначе Gatekeeper блокирует запуск. Для этого нужен Apple Developer Program.
-   - Windows: ZIP и установщик, скрипт обновления `update-limits-widget.ps1` с проверкой SHA-256 под новую структуру файлов.
-9. **Конфиг и состояние.** Прототип хранит `state.json` отдельно (`…/DesktopWidgets/limits-xplat`). Нужна миграция `config.json` и `state.json` WPF-версии с сохранением неизвестных полей.
-10. **Тесты WPF-версии.** Перенести `windows/limits-widget/tests` (Fake CLI, сценарии провайдеров) на xUnit.
-
-**Желательно**
-
-11. **Сон.** Сейчас пробуждение определяется по разрыву часов, задержка — до 5 с. Нативные события (`WM_POWERBROADCAST`, `NSWorkspaceDidWakeNotification`, logind) дадут мгновенную реакцию.
-12. **Иконка строки меню на macOS.** Нужно монохромное template-изображение вместо цветного `.ico`.
-13. **Проверки на реальном оборудовании.**
-    - Windows: несколько мониторов с разным масштабом (100 %/150 %), настоящий сон.
-    - macOS: внешний монитор, Spaces и полноэкранные приложения, настоящий сон.
-    - Linux: GNOME (трей только через расширение) и KDE.
-14. **Память.** Около 72 МБ на macOS — в основном Skia и рантайм. Резервы: Native AOT (компиляция в машинный код заранее, требует проверки совместимости с Avalonia) и отключение неиспользуемых шрифтов.
-
-## Запуск
-
-```bash
-# .NET 10 SDK: https://dot.net (на Mac без прав администратора: dotnet-install.sh --install-dir ~/.dotnet)
-dotnet build xplat/Limits.Xplat.sln -c Release
-dotnet run --project xplat/Limits.Tests -c Release            # тесты
-dotnet xplat/Limits.App/bin/Release/net10.0/LimitsXplat.dll    # приложение с настоящим claude
-# тестовые данные и отдельный каталог телеметрии:
-dotnet xplat/Limits.App/bin/Release/net10.0/LimitsXplat.dll --fixture-usage xplat/fixtures/claude-get-usage.json --telemetry-dir /tmp/tele
-# самопроверка с имитацией сна:
-xplat/scripts/selftest-unix.sh /tmp/st --telemetry-dir /tmp/tele
+```powershell
+.\LimitsXplat.exe --import-wpf-settings "C:\Widgets\LimitsWidget"
 ```
 
-Аргументы: `--telemetry-dir`, `--config-dir`, `--claude-command <путь>`, `--refresh-seconds` (минимум 60), `--fixture-usage <файл>`, `--selftest <каталог>`, `--selftest-seconds`.
+Импорт копирует поддерживаемые настройки в новый пользовательский `state.json` и открывает приложение. В их число входят положение, тема, порядок карточек, интервал обновления, выбор источников и их параметры. Установки хранят настройки раздельно. Если целевой `state.json` уже есть, импорт завершится без перезаписи. Кэш наблюдений и учётные данные исключены из переноса. [Исходный список переносимых полей](Limits.App/LegacyPreferences.cs) · [Классическая Windows-версия](../docs/limits-widget.md).
+
+## Карточки и меню
+
+В шапке **«Лимиты нейросетей»** находятся обновление, тема, закрепление, переключатель раскладки, меню и скрытие. **Вкладки** показывают логотипы включённых видимых провайдеров в одну прокручиваемую строку и выбранную карточку под ней. Между вкладками можно переходить стрелками. **Лента** показывает отдельные карточки подряд. Настройка вида, порядок карточек и выбранная вкладка сохраняются.
+
+![Окно вкладок на Mac с выбранной Kimi Code и тестовыми значениями](../docs/images/limits-tabs-fixture.png)
+
+Время в шапке относится к обновлению виджета. У каждого провайдера своё время и состояние наблюдения. Жест за шапку перемещает весь виджет. В ленте ручка карточки позволяет изменить её место. Клик по значку в трее или строке меню управляет настольным окном. Наведение открывает отдельный быстрый просмотр, где можно выбрать другую вкладку. Положение, выбор и видимость настольного окна при этом сохраняются.
+
+Меню **«⋯»** и меню значка дают доступ к оформлению, параметрам и подпискам. Тема, размер, прозрачность и сброс порядка собраны в **«Внешний вид»**. Пункт **«Файлы виджета»** открывает настройки или их папку. На поддерживаемой платформе автозапуск включается явно в меню. [Общий стандарт и различия платформ](../docs/limits-widget-parity.md).
+
+## Источники данных
+
+| Провайдер | Что использует виджет |
+| --- | --- |
+| Claude Code | Локальный `claude` возвращает окна через `get_usage` или `/usage`. Когда CLI отсутствует или сообщает о выходе, может использоваться свежая запись истории Claude Desktop. Для возврата в CLI карточка предлагает штатный вход, если это действие доступно. |
+| GPT / Codex | Локальный `codex app-server` сообщает окна лимитов и остаток бесплатных сбросов через `account/rateLimits/read`. Через `account/usage/read` поступает активность аккаунта за семь дней. Кнопка «Подробнее» открывает график и показатели. Просмотр сбросов ничего не расходует. |
+| Kimi Code | Нужен вход именно в **Kimi Code CLI**. Если в карточке появилось «Войти в Kimi Code», нажмите кнопку и завершите штатный вход в браузере. Также можно выполнить `kimi login` и обновить виджет. У Kimi Desktop собственная сессия. Для опроса виджет запускает временный локальный сервер Kimi Code и завершает его после чтения. Видны полученные окна, доли месячного расхода, Booster и уровень аккаунта, когда их сообщает Kimi. |
+| Antigravity | Установленный `agy` возвращает окна Gemini и Claude/GPT через `/usage`. Отдельный `/credits` даёт доступный остаток AI-кредитов Google. |
+
+### Общие исходники с Windows WPF
+
+| Исходник | Вызов в Windows WPF | Вызов в Avalonia |
+|---|---|---|
+| [ClaudeUsage.cs](../shared/limits-providers/ClaudeUsage.cs) — разбор `get_usage`, `/usage`, статуса входа и истории Claude Desktop | [ClaudeProvider.cs](../windows/limits-widget/src/Providers/ClaudeProvider.cs), [ClaudeAuth.cs](../windows/limits-widget/src/Providers/ClaudeAuth.cs) | [ClaudeParser.cs](Limits.Core/Claude/ClaudeParser.cs), [ClaudeCollector.cs](Limits.Core/Claude/ClaudeCollector.cs) |
+| [CodexUsage.cs](../shared/limits-providers/CodexUsage.cs) и [CodexTokenActivity.cs](../shared/limits-providers/CodexTokenActivity.cs) — тариф, окна, пулы, доступные сбросы и статистика аккаунта | [CodexProvider.cs](../windows/limits-widget/src/Providers/CodexProvider.cs) | [CodexCollector.cs](Limits.Core/Codex/CodexCollector.cs) |
+| [KimiUsage.cs](../shared/limits-providers/KimiUsage.cs) — разбор квот, Booster и признаков истёкшего входа | [KimiProvider.cs](../windows/limits-widget/src/Providers/KimiProvider.cs) | [KimiCollector.cs](Limits.Core/Kimi/KimiCollector.cs) |
+| [AntigravityUsage.cs](../shared/limits-providers/AntigravityUsage.cs) — разбор окон Gemini и Claude/GPT, ответов о кредите Google | [AntigravityProvider.cs](../windows/limits-widget/src/Providers/AntigravityProvider.cs) | [AntigravityCollector.cs](Limits.Core/Antigravity/AntigravityCollector.cs) |
+
+Обе реализации компилируют эти файлы и общие правила оформления деталей карточек из `shared/limits-providers`. Поведение запуска, поиска CLI, хранения данных и отрисовки зависит от оболочки. Оригинальный WPF-виджет сохраняет .NET Framework 4.8 и собственную поставку. [Сборка Avalonia](Limits.Core/Limits.Core.csproj) · [Сборка WPF](../windows/limits-widget/build.ps1).
+
+## Снимок квот
+
+Карточка и публикатор используют результат одного опроса. Снимок содержит окна подписок по контракту 1.0.0. Статистика токенов, доступные сбросы Codex, Booster Kimi и AI-кредиты Google выводятся в интерфейсе.
+
+Если Claude CLI вернул процент без подтверждённого времени наблюдения, карточка показывает его с пометкой «время неизвестно». Для известного пула в снимок попадает `unknown` с пустыми долями и подтверждённым временем сброса, если оно есть. Окна только с названием модели остаются в карточке. История Claude сохраняет исходное время записи. Для свежих ответов Codex, Kimi и Antigravity используется подтверждённое получение данных. Если Antigravity передал начало эпохи Unix как служебную дату сброса, в снимке время сброса равно `null`. При очередной публикации обновляется время файла, а время наблюдения следует своему источнику.
+
+| Система | Путь по умолчанию |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\DesktopWidgets\limits-xplat\telemetry\quotas-snapshot.json` |
+| macOS | `~/Library/Application Support/DesktopWidgets/limits-xplat/telemetry/quotas-snapshot.json` |
+
+Приоритет выбора каталога — аргумент `--telemetry-dir`, переменная `DESKTOP_WIDGETS_TELEMETRY_DIR`, затем путь из таблицы. Один процесс атомарно публикует снимок в выбранном каталоге. Привязка этого источника к каноническому каталогу Bridge требует согласования с потребителями. [Контракт телеметрии](../docs/ai-telemetry-contract.md) · [Действующий валидатор](../telemetry/tests/contract.py).
+
+## Сборка и проверка
+
+Из корня репозитория с установленным .NET SDK 10 можно собрать решение и запустить тесты.
+
+```sh
+dotnet build xplat/Limits.Xplat.sln -c Release
+dotnet run --project xplat/Limits.Tests -c Release
+```
+
+Для упаковки под macOS на Mac или под Windows в PowerShell используйте команду своей платформы. Укажите свободный путь назначения.
+
+```sh
+xplat/scripts/package-macos.sh "$PWD/Лимиты.app" osx-arm64
+```
+
+```powershell
+.\xplat\scripts\package-windows.ps1 -Destination "$PWD\Limits-win-x64.zip"
+```
+
+Режим `--fixture-usage <файл>` использует тестовый ответ Claude и требует явного `--telemetry-dir`. Для проверки чистого профиля задайте также отдельный `--config-dir`. Матрица CI собирает три архива, распаковывает каждый и запускает настоящее GUI-приложение с фикстурой. Она проверяет окно, значок, показ и скрытие, создание изображения и снимок контракта. [Workflow](../.github/workflows/limits-cross-platform.yml) · [Границы ручной и автоматической проверки](../docs/limits-widget-parity.md).

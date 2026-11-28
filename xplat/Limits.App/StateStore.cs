@@ -192,9 +192,7 @@ namespace DesktopWidgets.Limits.App
                 var latest = ReadDocument(ConfigPath);
                 if (latest == null) return false;
                 var output = File.Exists(ConfigPath) ? MergeChanges(previousDraft, document, latest) : document;
-                var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-                using (var writer = new StreamWriter(new FileStream(tmp, options)))
+                using (var writer = new StreamWriter(DesktopWidgets.Limits.Platform.PrivateFile.CreateNew(tmp)))
                     writer.Write(Json.Serialize(output, true));
                 File.Move(tmp, ConfigPath, true);
                 previousDraft = document;

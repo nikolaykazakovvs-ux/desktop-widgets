@@ -232,11 +232,65 @@ namespace DesktopWidgets.Limits.Tests
                 Assert.Empty(ambiguous.Bars);
                 current = """{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}""";
                 var loggedOut = Read(failure, Measured.AddHours(1));
+                Assert.Equal("codex-login", loggedOut.ActionId);
                 cache.Apply(loggedOut);
                 Assert.Empty(dir.GetFiles());
                 Assert.Empty(loggedOut.Bars);
             }
             finally { dir.Delete(true); }
+        }
+
+        [Fact]
+        public void PersistedBalanceHistoryResumesOnlyForTheVerifiedAccount()
+        {
+            var directory = Directory.CreateTempSubdirectory("limits-credits-");
+            try
+            {
+                var store = new LastGoodQuotaCache(directory.FullName, new FakeRunner());
+                ServiceSnapshot Read(string account, DateTime at, int balance)
+                {
+                    var reply = Json.Parse(Weekly);
+                    Json.Obj(Json.Get(reply, "result.rateLimitsByLimitId.codex"))["credits"] = new Dictionary<string, object>
+                        { ["hasCredits"] = true, ["balance"] = balance };
+                    var runner = new FakeRunner(Initialized, account, Json.Serialize(reply, false));
+                    var collector = new CodexCollector(runner, runner, () => at, store.ReadCodexCreditHistory);
+                    return collector.Collect(ServiceConfig.CodexDefaults(), 1);
+                }
+
+                var first = Read(SignedIn, Measured, 1500);
+                store.Apply(first);
+                var continued = Read(SignedIn, Measured.AddHours(2), 1450);
+                Assert.Equal(2, continued.CreditHistory.Count);
+                Assert.Contains("−50", Assert.Single(continued.Extras).Detail);
+                store.Apply(continued);
+                var switched = Read(SignedIn.Replace("synthetic@", "alternate@"), Measured.AddHours(3), 1400);
+                Assert.Single(switched.CreditHistory);
+                Assert.DoesNotContain("−", Assert.Single(switched.Extras).Detail);
+                var old = Read(SignedIn, Measured.AddDays(9), 1300);
+                Assert.Single(old.CreditHistory);
+
+                string wire = Json.Serialize(Project(continued), false);
+                Assert.DoesNotContain("1500", wire);
+                Assert.DoesNotContain(continued.AccountScope, wire);
+                store.Forget("codex");
+                Assert.Null(store.ReadCodexCreditHistory(continued.AccountScope));
+                Assert.Empty(directory.GetFiles());
+            }
+            finally { directory.Delete(true); }
+        }
+
+        [Theory]
+        [InlineData("connection refused", true)]
+        [InlineData("429 rate limit after connection reset", false)]
+        [InlineData("401 not logged in; error sending request", false)]
+        [InlineData("unknown protocol", false)]
+        public void DistinguishesNetworkFailuresForRetryWithoutExposingDiagnostics(string reason, bool network)
+        {
+            var runner = new FakeRunner(Initialized, SignedIn,
+                Json.Serialize(new Dictionary<string, object> { ["id"] = 3, ["error"] = new Dictionary<string, object> { ["message"] = reason } }, false));
+            var failed = new CodexCollector(runner, runner, () => Measured).Collect(ServiceConfig.CodexDefaults(), 1);
+            Assert.Equal(network, failed.NetworkFailure);
+            Assert.DoesNotContain(reason, failed.Message);
         }
 
         [Fact]

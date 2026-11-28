@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using DesktopWidgets.Limits.Core;
+using Microsoft.Win32.SafeHandles;
 
 namespace DesktopWidgets.Limits.Platform
 {
@@ -152,20 +153,41 @@ namespace DesktopWidgets.Limits.Platform
             path.AddRange(SearchDirectories());
             psi.Environment["PATH"] = string.Join(Path.PathSeparator, path.Distinct());
             psi.Environment["NO_COLOR"] = "1";
-            if (req.MaxProcesses > 0 && !warnedMaxProcesses)
+            if (!OperatingSystem.IsWindows() && req.MaxProcesses > 0 && !warnedMaxProcesses)
             {
                 warnedMaxProcesses = true;
-                log.Write("maxProcesses: лимит процессов (Windows Job) в прототипе не реализован — дерево процессов завершается целиком по тайм-ауту");
+                log.Write("maxProcesses: лимит числа процессов доступен в Windows; по тайм-ауту завершается дерево CLI");
             }
             return psi;
+        }
+
+        Process StartProcess(CliRequest req, bool stdin, out SafeFileHandle job)
+        {
+            var info = StartInfo(req, stdin);
+            job = WindowsProcessJob.Create(req.MaxProcesses);
+            Process p = null;
+            try
+            {
+                p = Process.Start(info) ?? throw new IOException("Не удалось запустить CLI.");
+                WindowsProcessJob.Assign(job, p);
+                return p;
+            }
+            catch
+            {
+                if (p != null) { KillTree(p); p.Dispose(); }
+                job?.Dispose();
+                throw;
+            }
         }
 
         public CliResult Run(CliRequest req)
         {
             var res = new CliResult();
             Process p;
-            try { p = Process.Start(StartInfo(req, false)); }
+            SafeFileHandle job;
+            try { p = StartProcess(req, false, out job); }
             catch (Exception ex) { res.StartError = ex.Message; return res; }
+            using (job)
             using (p)
             {
                 var stdout = p.StandardOutput.ReadToEndAsync();
@@ -183,7 +205,12 @@ namespace DesktopWidgets.Limits.Platform
             return res;
         }
 
-        public ICliSession Start(CliRequest req) => new Session(Process.Start(StartInfo(req, true)), req.TerminateOnDispose);
+        public ICliSession Start(CliRequest req)
+        {
+            var process = StartProcess(req, true, out var job);
+            try { return new Session(process, req.TerminateOnDispose, job); }
+            catch { KillTree(process); process.Dispose(); job?.Dispose(); throw; }
+        }
 
         public static void KillTree(Process p)
         {
@@ -195,13 +222,15 @@ namespace DesktopWidgets.Limits.Platform
         {
             readonly Process p;
             readonly bool terminateOnDispose;
+            readonly SafeFileHandle job;
             readonly BlockingCollection<string> lines = new BlockingCollection<string>();
             readonly System.Threading.Tasks.Task<string> stderr;
 
-            public Session(Process p, bool terminateOnDispose)
+            public Session(Process p, bool terminateOnDispose, SafeFileHandle job)
             {
                 this.p = p;
                 this.terminateOnDispose = terminateOnDispose;
+                this.job = job;
                 stderr = p.StandardError.ReadToEndAsync();
                 new Thread(() =>
                 {
@@ -240,6 +269,7 @@ namespace DesktopWidgets.Limits.Platform
                 try { p.StandardInput.Close(); } catch { }
                 try { if (!p.WaitForExit(3000)) KillTree(p); } catch { }
                 p.Dispose();
+                job?.Dispose();
             }
         }
     }

@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="DesktopWidgets.Limits.Tests" />
+    <InternalsVisibleTo Include="DesktopWidgets.Limits.Platform" />
     <Compile Include="../../windows/limits-widget/src/Credits.cs" Link="Providers/CreditStats.cs" />
     <Compile Include="../../shared/limits-providers/*.cs" Link="Providers/%(Filename)%(Extension)" />
     <Compile Include="../../shared/limits-menu/*.cs" Link="Menu/%(Filename)%(Extension)" />

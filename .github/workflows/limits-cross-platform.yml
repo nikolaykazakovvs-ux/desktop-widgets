@@ -7,12 +7,15 @@ on:
       - 'xplat/**'
       - 'shared/**'
       - 'telemetry/**'
+      - 'windows/limits-widget/src/Credits.cs'
   push:
+    branches: [main]
     paths:
       - '.github/workflows/limits-cross-platform.yml'
       - 'xplat/**'
       - 'shared/**'
       - 'telemetry/**'
+      - 'windows/limits-widget/src/Credits.cs'
   workflow_dispatch:
 
 permissions:
@@ -57,6 +60,8 @@ jobs:
 
       - name: Package Windows app and run the extracted GUI
         if: runner.os == 'Windows'
+        env:
+          LIMITS_SELFTEST_TRAY_HOVER: '1'
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'Limits-win-x64.zip'
@@ -103,7 +108,7 @@ jobs:
           result = pathlib.Path(sys.argv[1])
           report = json.loads((result / "report.json").read_text(encoding="utf-8"))
           checks = report["checks"]
-          required = {"cli_collect_claude", "window_visible", "tray_created", "tray_toggle_card"}
+          required = {"cli_collect_claude", "window_visible", "tray_created", "tray_toggle_card", "preview_with_desktop", "preview_without_desktop", "telemetry_published"}
           assert required <= {item["name"] for item in checks}
           assert all(item["pass"] for item in checks), report
           assert not report.get("exception"), report

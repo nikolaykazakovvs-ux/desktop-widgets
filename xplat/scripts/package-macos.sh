@@ -29,7 +29,9 @@ bundle="$stage/$(basename "$destination")"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 "$dotnet" publish "$xplat/Limits.App/Limits.App.csproj" -c Release -r "$rid" --self-contained true \
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
-  -p:DebugType=None -p:DebugSymbols=false -o "$bundle/Contents/MacOS"
+  --artifacts-path "$stage/build" -p:DebugType=None -p:DebugSymbols=false -o "$bundle/Contents/MacOS"
+find "$bundle/Contents/MacOS" -type f -name '*.pdb' -delete
+mv "$bundle/Contents/MacOS/Notices" "$bundle/Contents/Resources/"
 cp "$xplat/packaging/macos/Info.plist" "$bundle/Contents/Info.plist"
 /usr/bin/sips -s format icns "$xplat/Limits.App/Assets/LimitsWidget.ico" --out "$bundle/Contents/Resources/LimitsWidget.icns" >/dev/null
 /usr/bin/plutil -lint "$bundle/Contents/Info.plist"

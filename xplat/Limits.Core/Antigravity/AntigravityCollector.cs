@@ -81,6 +81,7 @@ namespace DesktopWidgets.Limits.Core.Antigravity
             }
             if (!reply.Ok)
             {
+                snapshot.NetworkFailure = ProviderConnection.Failed(reply.StdErr) || ProviderConnection.Failed(reply.StdOut);
                 SetStatus(snapshot, SvcStatus.Error, "лимиты недоступны", reply.TimedOut
                     ? "Antigravity CLI не ответил вовремя." : "Antigravity CLI не смог прочитать лимиты.");
                 return;

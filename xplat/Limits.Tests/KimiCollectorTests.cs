@@ -16,7 +16,7 @@ namespace DesktopWidgets.Limits.Tests
         const string Usage = """
             {"data":{"kind":"ok","quota":{"usages":{"limit5h":{"usedRatio":0,"resetAt":"2030-01-01T00:00:00Z"},
             "monthTotal":{"usedRatio":0.75},"monthCode":{"usedRatio":0.21}},
-            "extraUsage":{"balanceCents":0,"totalCents":2500,"currency":"USD"}}}}
+            "extraUsage":{"balanceCents":0,"totalCents":2500,"monthlyUsedCents":550,"monthlyChargeLimitEnabled":true,"monthlyChargeLimitCents":2500,"currency":"USD"}}}}
             """;
         const string Rejected = """
             {"data":{"kind":"error","message":"Stored token for \"synthetic-reference\" was rejected; re-login required."}}
@@ -52,6 +52,7 @@ namespace DesktopWidgets.Limits.Tests
                 b => AssertWindow(b, "subscription.code", "five_hour", 0),
                 b => AssertWindow(b, "subscription.shared", "month", 75));
             Assert.Equal("$0 из $25", Assert.Single(snap.Extras).Value);
+            Assert.Equal("остаток · за месяц $5.50 из $25", snap.Extras[0].Detail);
             Assert.Collection(snap.Bars[1].Parts, p => Assert.Equal(21, p.Percent, 6), p => Assert.Equal(54, p.Percent, 6));
             object projection = QuotasProjection.ProjectProvider(snap);
             Assert.Equal("ok", Json.Get(projection, "status"));
@@ -85,6 +86,22 @@ namespace DesktopWidgets.Limits.Tests
             if (auth != null) paths.Add("/api/v1/auth");
             if (projected == "error") paths.Add("/api/v1/oauth/userinfo");
             Assert.Equal(paths, responder.RequestPaths);
+        }
+
+        [Fact]
+        public void MissingProfileAfterSuccessfulQuotaKeepsValuesAndAllowsManualPlan()
+        {
+            var service = Service();
+            service.Plan = "Антарес";
+            var runner = new Launcher(Ready);
+            using var http = new HttpClient(new Responder(Usage));
+            using var collector = new KimiCollector(runner, runner, http, () => Observed);
+            var snap = collector.Collect(service, 1);
+            Assert.Equal(SvcStatus.Ok, snap.Status);
+            Assert.Equal(Observed, snap.DataTime);
+            Assert.Null(snap.AccountScope);
+            Assert.Null(snap.AutoPlan);
+            Assert.Equal("Антарес", snap.Plan);
         }
 
         [Fact]

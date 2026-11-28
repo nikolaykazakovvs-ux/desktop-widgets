@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -25,6 +26,75 @@ namespace DesktopWidgets.Limits.App
             var m = ProcessMemory.Sample();
             return new Dictionary<string, object> { { "stage", stage }, { "working_set_mb", Math.Round(m.WorkingSetMb, 1) },
                 { "private_mb", Math.Round(m.PrivateMb, 1) }, { "managed_heap_mb", Math.Round(m.ManagedMb, 1) } };
+        }
+
+        [DllImport("user32.dll")]
+        static extern bool SetCursorPos(int x, int y);
+        [DllImport("user32.dll")]
+        static extern bool GetCursorPos(out System.Drawing.Point point);
+
+        static async Task<bool> WaitFor(Func<bool> condition, int milliseconds)
+        {
+            var watch = Stopwatch.StartNew();
+            do
+            {
+                if (condition()) return true;
+                await Task.Delay(100);
+            } while (watch.ElapsedMilliseconds < milliseconds);
+            return condition();
+        }
+
+        // Opt-in only in the isolated Windows GUI self-test. Exercise the real tray poller,
+        // including its exit grace period, and put the cursor back even if a check fails.
+        static async Task<(string Status, string Detail)> CheckWindowsTrayPointer(App app)
+        {
+            System.Drawing.Rectangle icon = default;
+            if (!await WaitFor(() => WindowsTrayHover.TrySample(out icon, out _), 4500))
+                return ("unavailable", "Explorer did not expose a visible icon rectangle to Shell_NotifyIconGetRect or the desktop cursor is unavailable.");
+            var center = new PixelPoint(icon.X + icon.Width / 2, icon.Y + icon.Height / 2);
+            var screen = app.Card.Screens.ScreenFromPoint(center);
+            if (screen == null || !screen.Bounds.Contains(center) || !GetCursorPos(out var original))
+                return ("unavailable", "The notification area or system cursor is outside the input desktop.");
+
+            var work = screen.WorkingArea;
+            var corners = new[] { new PixelPoint(work.X + 3, work.Y + 3), new PixelPoint(work.Right - 4, work.Y + 3),
+                new PixelPoint(work.X + 3, work.Bottom - 4), new PixelPoint(work.Right - 4, work.Bottom - 4) };
+            PixelPoint away = corners.OrderByDescending(p => Math.Abs(p.X - center.X) + Math.Abs(p.Y - center.Y)).First();
+            bool cursorWasMoved = false;
+            bool Move(PixelPoint p)
+            {
+                if (!SetCursorPos(p.X, p.Y)) return false;
+                cursorWasMoved = true;
+                return GetCursorPos(out var actual) && actual.X == p.X && actual.Y == p.Y;
+            }
+            var card = app.Card;
+            var state = app.State;
+            var before = (card.Position, card.IsVisible, state.Left, state.Top, state.Hidden, state.SelectedProvider, state.Layout);
+            try
+            {
+                if (!Move(away)) return ("unavailable", "The runner does not allow positioning the desktop cursor.");
+                await Task.Delay(900);
+                if (app.VisiblePreview != null) return ("failed", "The preview stayed open away from the tray.");
+                if (!Move(center)) return ("unavailable", "The runner could not move the pointer to the notification icon.");
+                if (!await WaitFor(() => app.VisiblePreview != null, 4000)) return ("failed", "Hovering the real icon did not open the preview: " + icon);
+
+                var preview = app.VisiblePreview;
+                var bounds = preview.PixelBounds();
+                var inside = new PixelPoint(bounds.X + bounds.W / 2, bounds.Y + Math.Min(24, bounds.H / 2));
+                if (icon.Contains(inside.X, inside.Y) || !Move(inside)) return ("failed", "The pointer could not enter the independent preview.");
+                await Task.Delay(1100);
+                if (app.VisiblePreview != preview || app.VisiblePreview.TryGetPlatformHandle()?.Handle == card.TryGetPlatformHandle()?.Handle)
+                    return ("failed", "Moving into the preview did not keep its own window visible.");
+                if (!Move(away) || !await WaitFor(() => app.VisiblePreview == null, 4000))
+                    return ("failed", "Leaving the preview did not dismiss it.");
+                if (before != (card.Position, card.IsVisible, state.Left, state.Top, state.Hidden, state.SelectedProvider, state.Layout))
+                    return ("failed", "Persistent desktop state changed during tray hover.");
+                return ("passed", "Icon " + icon + " → independent preview → dismissal; desktop state retained.");
+            }
+            finally
+            {
+                if (cursorWasMoved && !SetCursorPos(original.X, original.Y)) throw new IOException("Failed to restore the test cursor.");
+            }
         }
 
         public static async Task RunAsync(App app, Options o, IClassicDesktopStyleApplicationLifetime desktop)
@@ -104,8 +174,15 @@ namespace DesktopWidgets.Limits.App
                     app.ToggleCard();
                 }
 
-                // 5. Снимок карточки
                 await Task.Delay(500);
+                if (OperatingSystem.IsWindows() && o.FixtureUsage != null && Environment.GetEnvironmentVariable("LIMITS_SELFTEST_TRAY_HOVER") == "1")
+                {
+                    var hover = await CheckWindowsTrayPointer(app);
+                    report["windows_tray_hover"] = new Dictionary<string, object> { { "status", hover.Status }, { "detail", hover.Detail } };
+                    if (hover.Status != "unavailable") Check("windows_tray_pointer", hover.Status == "passed", hover.Detail);
+                }
+
+                // 5. Снимок карточки
                 string png = Path.Combine(o.SelfTestDir, "card.png");
                 var size = new PixelSize((int)Math.Ceiling(card.Bounds.Width), (int)Math.Ceiling(card.Bounds.Height));
                 using (var bmp = new RenderTargetBitmap(size, new Vector(96, 96)))

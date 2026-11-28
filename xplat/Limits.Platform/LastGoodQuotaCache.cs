@@ -11,8 +11,8 @@ namespace DesktopWidgets.Limits.Platform;
 public sealed class LastGoodQuotaCache(string directory, ILog log)
 {
     sealed record Row(string Chip, string Label, string Pool, string Window, double Used, DateTime Measured, DateTime? Reset);
-    sealed record Entry(string Account, Row[] Rows);
-    const int MaxBytes = 65536;
+    sealed record Entry(string Account, Row[] Rows, double[][] CreditSamples = null);
+    const int MaxBytes = 256 * 1024;
     static readonly TimeSpan Retention = TimeSpan.FromDays(7);
 
     string FileName(string provider) => Path.Combine(directory, "last-good-" + provider + ".json");
@@ -38,7 +38,9 @@ public sealed class LastGoodQuotaCache(string directory, ILog log)
                         b.Quota.MeasuredAt.Value <= snap.LastAttemptAt.Value)
                     .Take(32).Select(b => new Row(b.Chip, b.Label, b.Quota.PoolId, b.Quota.WindowId,
                         b.Quota.UsedPercent.Value, b.Quota.MeasuredAt.Value.ToUniversalTime(), b.Quota.ResetsAt)).ToArray();
-                if (rows.Length > 0) Save(FileName(snap.Id), new Entry(snap.AccountScope, rows));
+                double[][] samples = snap.Id == "codex" ? (snap.CreditHistory ?? ReadCodexCreditHistory(snap.AccountScope))?.ToArray() : null;
+                if (rows.Length > 0 || samples?.Length > 0)
+                    Save(FileName(snap.Id), new Entry(snap.AccountScope, rows, samples));
             }
             else if (snap.Status == SvcStatus.Error)
                 Restore(snap);
@@ -56,21 +58,43 @@ public sealed class LastGoodQuotaCache(string directory, ILog log)
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            using (var file = new FileStream(temp, options)) file.Write(json);
+            using (var file = PrivateFile.CreateNew(temp)) file.Write(json);
             File.Move(temp, path, true);
         }
         finally { File.Delete(temp); }
     }
 
-    void Restore(ServiceSnapshot snap)
+    public List<double[]> ReadCodexCreditHistory(string account)
     {
-        var file = new FileInfo(FileName(snap.Id));
-        if (!file.Exists || file.Length > MaxBytes) return;
+        if (account == null) return null;
+        try
+        {
+            var entry = Read("codex", account);
+            var samples = entry?.CreditSamples;
+            if (samples == null || samples.Length > 3000) return null;
+            return samples.Where(p => p?.Length == 2 && double.IsFinite(p[0]) && p[0] > 0 &&
+                double.IsFinite(p[1]) && p[1] >= 0).OrderBy(p => p[0]).ToList();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            log.Write("чтение истории кредитов: " + ex.GetType().Name);
+            return null;
+        }
+    }
+
+    Entry Read(string id, string account)
+    {
+        var file = new FileInfo(FileName(id));
+        if (!file.Exists || file.Length > MaxBytes) return null;
         using var stream = file.OpenRead();
         var entry = JsonSerializer.Deserialize<Entry>(stream);
-        if (entry == null || entry.Account != snap.AccountScope || entry.Rows == null || entry.Rows.Length > 32) return;
+        return entry?.Account == account ? entry : null;
+    }
+
+    void Restore(ServiceSnapshot snap)
+    {
+        var entry = Read(snap.Id, snap.AccountScope);
+        if (entry?.Rows == null || entry.Rows.Length > 32) return;
         DateTime attempt = snap.LastAttemptAt.Value.ToUniversalTime();
         var bars = new List<LimitBar>();
         foreach (var row in entry.Rows)

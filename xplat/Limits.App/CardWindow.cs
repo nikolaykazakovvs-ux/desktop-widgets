@@ -441,7 +441,7 @@ namespace DesktopWidgets.Limits.App
                 body.Children.Add(warning);
             }
 
-            if (id is "claude" or "kimi" && service.ActionId == id + "-login" && !string.IsNullOrWhiteSpace(service.ActionLabel))
+            if (id is "claude" or "kimi" or "codex" && service.ActionId == id + "-login" && !string.IsNullOrWhiteSpace(service.ActionLabel))
             {
                 var login = new Button
                 {

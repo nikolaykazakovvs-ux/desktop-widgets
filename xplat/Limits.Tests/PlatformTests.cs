@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using DesktopWidgets.Limits.Core;
 using DesktopWidgets.Limits.Core.Claude;
 using DesktopWidgets.Limits.Platform;
@@ -50,6 +51,30 @@ namespace DesktopWidgets.Limits.Tests
         }
 
         [Fact]
+        public void WindowsJobHonoursTheConfiguredChildProcessLimit()
+        {
+            Assert.Equal(1, ServiceConfig.AntigravityDefaults().MaxProcesses);
+            if (!OperatingSystem.IsWindows()) return;
+            var directory = Directory.CreateTempSubdirectory("limits-windows-job-");
+            try
+            {
+                const string marker = "child-ran.txt";
+                string parent = Path.Combine(directory.FullName, "parent.cmd");
+                File.WriteAllText(Path.Combine(directory.FullName, "child.cmd"), "@echo off\r\necho ok>" + marker + "\r\n");
+                File.WriteAllText(parent, "@echo off\r\nset /p gate=\r\n\"%ComSpec%\" /d /c child.cmd\r\necho done\r\n");
+                var runner = new ProcessRunner(new NullLog());
+                foreach (int limit in new[] { 1, 2 })
+                {
+                    using var session = runner.Start(new CliRequest { Exe = parent, WorkingDirectory = directory.FullName, MaxProcesses = limit });
+                    session.WriteLine("go");
+                    Assert.Equal("done", session.ReadLine(10000, out _));
+                    Assert.Equal(limit == 2, File.Exists(Path.Combine(directory.FullName, marker)));
+                }
+            }
+            finally { directory.Delete(recursive: true); }
+        }
+
+        [Fact]
         public void UnknownCliMissIsCachedNotResearchedEveryPoll()
         {
             var r = new ProcessRunner(new NullLog());
@@ -81,22 +106,30 @@ namespace DesktopWidgets.Limits.Tests
         [Fact]
         public void TimeoutKillsWholeProcessTree()
         {
-            string marker = "xplat" + Guid.NewGuid().ToString("N").Substring(0, 8);
-            var (exe, args) = OperatingSystem.IsWindows()
-                ? Shell("ping -n 30 127.0.0.1 >nul")
-                : Shell("sleep 30 & sleep 31; echo " + marker);
-            var sw = Stopwatch.StartNew();
-            var res = new ProcessRunner(new NullLog()).Run(new CliRequest { Exe = exe, Args = args, TimeoutMs = 700 });
-            Assert.True(res.TimedOut);
-            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), sw.Elapsed.ToString());
-            if (!OperatingSystem.IsWindows())
+            var temp = Directory.CreateTempSubdirectory("limits-process-tree-");
+            try
             {
-                Thread.Sleep(300);
-                var ps = Process.Start(new ProcessStartInfo("/bin/sh", new[] { "-c", "ps -ax -o command | grep -c '^sleep 3[01]$' || true" }) { RedirectStandardOutput = true });
-                string count = ps.StandardOutput.ReadToEnd().Trim();
-                ps.WaitForExit();
-                // Другие тесты тоже могут запускать sleep; главное — дети нашего дерева не пережили тайм-аут.
-                Assert.Equal("0", count);
+                var (exe, args) = OperatingSystem.IsWindows()
+                    ? Shell("ping -n 30 127.0.0.1 >nul")
+                    : Shell("""sleep 30 & first=$!; sleep 31 & second=$!; echo "$first" > owned-pids; echo "$second" >> owned-pids; wait""");
+                var sw = Stopwatch.StartNew();
+                var res = new ProcessRunner(new NullLog()).Run(new CliRequest { Exe = exe, Args = args,
+                    WorkingDirectory = temp.FullName, TimeoutMs = 700 });
+                Assert.True(res.TimedOut);
+                Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), sw.Elapsed.ToString());
+                if (!OperatingSystem.IsWindows())
+                {
+                    var ids = File.ReadAllLines(Path.Combine(temp.FullName, "owned-pids")).Select(int.Parse).ToArray();
+                    Assert.Equal(2, ids.Length);
+                    Assert.True(SpinWait.SpinUntil(() => ids.All(IsGone), TimeSpan.FromSeconds(3)));
+                }
+            }
+            finally { temp.Delete(true); }
+
+            static bool IsGone(int pid)
+            {
+                try { using var child = Process.GetProcessById(pid); return child.HasExited; }
+                catch (ArgumentException) { return true; }
             }
         }
 
@@ -192,6 +225,36 @@ namespace DesktopWidgets.Limits.Tests
             Assert.Equal(new double?[] { 11, 22 }, s.Bars.Select(b => b.Used).ToArray());
             s.LastAttemptAt = DateTime.UtcNow;
             Assert.Equal("ok", QuotasProjection.ProjectProvider(s)["status"]);
+        }
+    }
+
+    public class NetworkRecoveryTests
+    {
+        [Fact]
+        public async Task ReconnectEventsCoalesceAndStopWhenTheFailureClears()
+        {
+            var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int calls = 0;
+            using var recovery = new NetworkRecovery(() => { Interlocked.Increment(ref calls); fired.TrySetResult(); },
+                TimeSpan.FromMilliseconds(80), TimeSpan.FromSeconds(30));
+            recovery.NetworkMayBeBack();
+            recovery.SetFailures(true);
+            for (int i = 0; i < 8; i++) recovery.NetworkMayBeBack();
+            await fired.Task.WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+            recovery.NetworkMayBeBack();
+            recovery.SetFailures(false);
+            recovery.NetworkMayBeBack();
+            await Task.Delay(150, TestContext.Current.CancellationToken);
+            Assert.Equal(1, Volatile.Read(ref calls));
+        }
+
+        [Fact]
+        public async Task PersistentFailureRetriesEvenWithoutAnOsNotification()
+        {
+            var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var recovery = new NetworkRecovery(() => fired.TrySetResult(), TimeSpan.FromSeconds(3), TimeSpan.FromMilliseconds(50));
+            recovery.SetFailures(true);
+            await fired.Task.WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
         }
     }
 

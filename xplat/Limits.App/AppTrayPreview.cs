@@ -21,6 +21,8 @@ namespace DesktopWidgets.Limits.App
         bool trayMenuOpen, previewMenuOpen, suppressHover;
         long? overIconSince, outsideSince;
 
+        internal CardWindow VisiblePreview => previewCard?.IsVisible == true ? previewCard : null;
+
         internal bool CheckPreviewIndependence()
         {
             var screen = Card.Screens.Primary;

@@ -118,6 +118,16 @@ namespace DesktopWidgets.Limits.Tests
         }
 
         [Fact]
+        public void SuccessfulBalanceIsReadAgainBecauseTheUsageReplyDoesNotIdentifyTheAccount()
+        {
+            var runner = new FakeRunner { Usage = Success(Usage), Credits = Success(Credits) };
+            var collector = new AntigravityCollector(runner, runner, () => Now);
+            Assert.Equal("0", Assert.Single(collector.Collect(Config(), 1).Extras).Value);
+            runner.Credits = Success(Credits.Replace("credits\":0", "credits\":9"));
+            Assert.Equal("9", Assert.Single(collector.Collect(Config(), 2).Extras).Value);
+        }
+
+        [Fact]
         public void CreditsTimeoutLeavesUsageTimeAndBinaryProbeIsCachedUntilModification()
         {
             var runner = new FakeRunner { Usage = Success(Usage), Credits = new CliResult { TimedOut = true } };

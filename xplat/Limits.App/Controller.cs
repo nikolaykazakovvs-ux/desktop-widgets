@@ -28,13 +28,14 @@ namespace DesktopWidgets.Limits.App
             public readonly Func<ServiceConfig, long, ServiceSnapshot> Collect = collect;
             public readonly Func<ServiceConfig, long, Action<ServiceSnapshot>, ServiceSnapshot, ServiceSnapshot> CollectWithQuota = collectWithQuota;
             public long EnableVersion;
-            public bool Polling;
+            public bool Polling, NetworkFailed, RetryAfterPoll;
         }
 
         readonly Provider[] providers;
         readonly bool fixture;
         readonly KimiCollector kimi;
         readonly LastGoodQuotaCache cache;
+        readonly NetworkRecovery recovery;
         readonly Timer refresh;
         readonly int defaultRefreshSeconds;
         readonly object gate = new object();
@@ -84,7 +85,7 @@ namespace DesktopWidgets.Limits.App
             Add(ServiceConfig.ClaudeDefaults(), o.ClaudeCommand, claude.Collect, (svc, gen, publish, _) => claude.Collect(svc, gen, publish));
             if (!fixture)
             {
-                var codex = new CodexCollector(Runner, Log);
+                var codex = new CodexCollector(Runner, Log, readCreditHistory: cache.ReadCodexCreditHistory);
                 Add(ServiceConfig.CodexDefaults(), o.CodexCommand, codex.Collect, codex.Collect);
                 if (OperatingSystem.IsMacOS() || OperatingSystem.IsWindows())
                 {
@@ -99,6 +100,7 @@ namespace DesktopWidgets.Limits.App
             defaultRefreshSeconds = o.RefreshSeconds;
             Publisher = new QuotasPublisher(TelemetrySinks.Create(Paths.TelemetryDirectory, fixture), fixture, o.RefreshSeconds);
             refresh = new Timer(_ => _ = RefreshAsync());
+            if (!fixture) recovery = new NetworkRecovery(() => _ = RetryNetworkAsync(), Log.Write);
             ApplySettings(state);
             Wake = new WakeDetector(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(20));
             Wake.Woke += slept =>
@@ -122,7 +124,11 @@ namespace DesktopWidgets.Limits.App
                     if (config.Enabled != provider.Config.Enabled)
                     {
                         provider.EnableVersion++;
-                        if (!config.Enabled) cache?.Forget(config.Id);
+                        if (!config.Enabled)
+                        {
+                            cache?.Forget(config.Id);
+                            provider.NetworkFailed = provider.RetryAfterPoll = false;
+                        }
                         enabledChanged = true;
                     }
                     startNewProvider |= config.Enabled && !provider.Config.Enabled;
@@ -136,6 +142,7 @@ namespace DesktopWidgets.Limits.App
                     }
                 }
 
+                UpdateNetworkFailures();
                 int seconds = state.RefreshSeconds ?? defaultRefreshSeconds;
                 if (enabledChanged || refreshSeconds != seconds)
                     Publisher.Configure(providers.Select(provider => provider.Config).Where(config => config.Enabled).Select(config => config.Id), seconds);
@@ -160,22 +167,32 @@ namespace DesktopWidgets.Limits.App
 
         void NotifyRefreshState() => Dispatcher.UIThread.Post(() => { if (!disposed) RefreshStateChanged?.Invoke(); });
 
-        public async Task RefreshAsync()
+        void UpdateNetworkFailures() => recovery?.SetFailures(providers.Any(p => p.Config.Enabled && p.NetworkFailed));
+
+        public Task RefreshAsync() => RefreshAsync(networkOnly: false);
+        Task RetryNetworkAsync() => RefreshAsync(networkOnly: true);
+
+        async Task RefreshAsync(bool networkOnly)
         {
             if (disposed) return;
             if (Interlocked.Increment(ref refreshCalls) == 1) NotifyRefreshState();
-            try { await Task.WhenAll(providers.Select(RefreshProviderAsync)); }
+            try { await Task.WhenAll(providers.Select(p => RefreshProviderAsync(p, networkOnly))); }
             finally { if (Interlocked.Decrement(ref refreshCalls) == 0) NotifyRefreshState(); }
         }
 
-        async Task RefreshProviderAsync(Provider provider)
+        async Task RefreshProviderAsync(Provider provider, bool networkOnly = false)
         {
             long version;
             ServiceConfig config;
             ServiceSnapshot previous;
             lock (gate)
             {
-                if (disposed || !provider.Config.Enabled || provider.Polling) return;
+                if (disposed || !provider.Config.Enabled || (networkOnly && !provider.NetworkFailed)) return;
+                if (provider.Polling)
+                {
+                    if (networkOnly) provider.RetryAfterPoll = true;
+                    return;
+                }
                 provider.Polling = true;
                 version = provider.EnableVersion;
                 config = provider.Config;
@@ -191,7 +208,8 @@ namespace DesktopWidgets.Limits.App
                 lock (gate)
                 {
                     provider.Polling = false;
-                    retry = !disposed && provider.Config.Enabled && provider.EnableVersion != version;
+                    retry = !disposed && provider.Config.Enabled && (provider.EnableVersion != version || (provider.RetryAfterPoll && provider.NetworkFailed));
+                    provider.RetryAfterPoll = false;
                 }
             }
             // Re-enabling while the old CLI was running owes one fresh observation.
@@ -228,7 +246,12 @@ namespace DesktopWidgets.Limits.App
             lock (gate)
             {
                 if (disposed || !provider.Config.Enabled || provider.EnableVersion != version) return false;
-                if (completed) cache?.Apply(snapshot);
+                if (completed)
+                {
+                    provider.NetworkFailed = snapshot.Status == SvcStatus.Error && (snapshot.NetworkFailure || NetworkRecovery.IsOffline());
+                    UpdateNetworkFailures();
+                    cache?.Apply(snapshot);
+                }
                 if (!ReferenceEquals(config, provider.Config)) PlanResolver.Apply(snapshot, provider.Config);
                 if (publishQuota || observations.GetValueOrDefault(config.Id)?.Generation != snapshot.Generation)
                     Publisher.Accept(snapshot);
@@ -248,6 +271,7 @@ namespace DesktopWidgets.Limits.App
                 disposed = true;
                 refresh.Dispose();
             }
+            recovery?.Dispose();
             Wake.Dispose();
             kimi?.Dispose();
             Publisher.Dispose();

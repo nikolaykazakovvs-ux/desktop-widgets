@@ -52,6 +52,7 @@ namespace DesktopWidgets.Limits.Core
         // Local cache identity only. The telemetry projection does not include this value.
         public string AccountScope { get; internal set; }
         public bool ForgetLastGood { get; internal set; }
+        public bool NetworkFailure { get; internal set; }
         internal List<double[]> CreditHistory;
         public List<ExtraItem> Extras = new List<ExtraItem>();
         public List<LimitBar> Bars = new List<LimitBar>();
@@ -99,7 +100,7 @@ namespace DesktopWidgets.Limits.Core
 
         public static ServiceConfig AntigravityDefaults() => new ServiceConfig
         {
-            Id = "antigravity", Title = "Antigravity", TimeoutSeconds = 15,
+            Id = "antigravity", Title = "Antigravity", TimeoutSeconds = 15, MaxProcesses = 1,
             ProfileUrl = "https://myaccount.google.com/payments-and-subscriptions"
         };
     }

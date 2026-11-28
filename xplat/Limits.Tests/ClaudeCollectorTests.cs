@@ -61,6 +61,27 @@ namespace DesktopWidgets.Limits.Tests
         }
 
         [Fact]
+        public void SupplementalRowsKeepUnknownSpendingUnknownAndIgnoreExpiredGrants()
+        {
+            var snap = new ServiceSnapshot();
+            Assert.True(ClaudeParser.FillFromUsage(snap, Json.Parse("""
+                {"rate_limits":{
+                "seven_day":{"utilization":57},"iguana_necktie":{"limit_dollars":50},
+                "cinder_cove":{"limit_dollars":10,"remaining_dollars":7.5},
+                "extra_usage":{"is_enabled":true},
+                "seven_day_breakdown":{"rows":[{"key":"chat"},{"key":"cowork","percent":100}]},
+                "cedar_ember":{"grants":[{"resets_left":5,"ends_at":"2020-01-01T00:00:00Z"},{"resets_left":1,"ends_at":"2030-01-01T00:00:00Z"}]}}}
+                """), Now));
+            Assert.Collection(snap.Extras, credit => Assert.Equal("$7.50 из $10", credit.Value),
+                spend => { Assert.Equal("нет данных", spend.Value); Assert.Null(spend.Fill); },
+                split => Assert.Equal("cowork", Assert.Single(split.Parts).Key),
+                reset => Assert.Equal("1", reset.Value));
+            var wire = Json.Serialize(QuotasProjection.ProjectProvider(snap), false);
+            Assert.DoesNotContain("cinder", wire);
+            Assert.DoesNotContain("Usage credits", wire);
+        }
+
+        [Fact]
         public void MissingCliWithDesktopHistoryKeepsTheOriginalTimestamp()
         {
             string path = Path.GetTempFileName();

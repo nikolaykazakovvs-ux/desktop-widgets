@@ -81,7 +81,12 @@ namespace DesktopWidgets.Limits.Core.Claude
             var r = runner.Run(new CliRequest { Exe = exe,
                 Args = new[] { "-p", "/usage", "--no-session-persistence", "--strict-mcp-config", "--safe-mode" },
                 TimeoutMs = timeoutMs, MaxProcesses = svc.MaxProcesses, DropEnvPrefixes = DropEnv });
-            if (!r.Ok) return Fail(snap, SvcStatus.Error, "ошибка", "claude /usage: " + ProcessFailure(r));
+            if (!r.Ok)
+            {
+                snap.NetworkFailure = ProviderConnection.Failed(r.StdErr) || ProviderConnection.Failed(r.StdOut);
+                return Fail(snap, SvcStatus.Error, "ошибка", snap.NetworkFailure
+                    ? "Нет связи с сервером Claude." : "claude /usage: " + ProcessFailure(r));
+            }
             snap.Bars.AddRange(ClaudeParser.ParseUsageText(r.StdOut, utcNow().ToLocalTime()));
             if (snap.Bars.Count == 0)
             {

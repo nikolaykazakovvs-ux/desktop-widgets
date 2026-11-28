@@ -13,10 +13,12 @@ namespace DesktopWidgets.Limits.Core.Codex
         readonly IProcessRunner runner;
         readonly ILog log;
         readonly Func<DateTime> utcNow;
+        readonly Func<string, List<double[]>> readCreditHistory;
 
-        public CodexCollector(IProcessRunner runner, ILog log, Func<DateTime> utcNow = null)
+        public CodexCollector(IProcessRunner runner, ILog log, Func<DateTime> utcNow = null, Func<string, List<double[]>> readCreditHistory = null)
         {
             this.runner = runner;
+            this.readCreditHistory = readCreditHistory;
             this.log = log;
             this.utcNow = utcNow ?? (() => DateTime.UtcNow);
         }
@@ -84,7 +86,7 @@ namespace DesktopWidgets.Limits.Core.Codex
 
             session.WriteLine("""{"method":"initialized"}""");
             var (account, accountError) = Request(session, elapsed, timeoutMs, 2, "account/read",
-                """{"refreshToken":false}""");
+                """{"refreshToken":false}""", snapshot);
             if (account == null || !account.TryGetValue("account", out var login))
             {
                 SetStatus(snapshot, SvcStatus.Error, "вход не проверен", accountError ?? "Codex CLI не вернул состояние входа.");
@@ -98,6 +100,9 @@ namespace DesktopWidgets.Limits.Core.Codex
                 if (requiresAuth == true)
                 {
                     snapshot.ForgetLastGood = true;
+                    snapshot.ActionId = "codex-login";
+                    snapshot.ActionLabel = "Войти в Codex";
+                    snapshot.Attention = true;
                     SetStatus(snapshot, SvcStatus.NoData, "нужен вход", "Для подписочных лимитов войдите в Codex через ChatGPT.");
                 }
                 else
@@ -115,7 +120,7 @@ namespace DesktopWidgets.Limits.Core.Codex
             bool sameAccount = snapshot.AccountScope != null && previous?.AccountScope == snapshot.AccountScope;
             var previousActivity = sameAccount ? previous.Activity : null;
             snapshot.CreditHistory = sameAccount ? previous.CreditHistory : null;
-            var (usage, usageError) = Request(session, elapsed, timeoutMs, 3, CodexUsage.Method);
+            var (usage, usageError) = Request(session, elapsed, timeoutMs, 3, CodexUsage.Method, snapshot: snapshot);
             if (usage == null)
             {
                 SetStatus(snapshot, SvcStatus.Error, "лимиты недоступны", usageError);
@@ -146,10 +151,11 @@ namespace DesktopWidgets.Limits.Core.Codex
             {
                 if (snapshot.AccountScope == null) return null;
                 double now = CreditStats.Unix(limits.MeasuredAt);
-                var samples = (snapshot.CreditHistory ?? new List<double[]>())
+                var samples = (snapshot.CreditHistory ?? readCreditHistory?.Invoke(snapshot.AccountScope) ?? new List<double[]>())
                     .Where(item => item[0] <= now && now - item[0] <= 8 * 86400).ToList();
-                if (balance.HasValue && (samples.Count == 0 || now - samples[^1][0] >= 60 || samples[^1][1] != balance.Value))
+                if (balance.HasValue && double.IsFinite(balance.Value) && balance >= 0 && (samples.Count == 0 || now - samples[^1][0] >= 600 || Math.Abs(samples[^1][1] - balance.Value) >= 0.5))
                     samples.Add(new[] { now, balance.Value });
+                if (samples.Count > 3000) samples.RemoveRange(0, samples.Count - 3000);
                 snapshot.CreditHistory = samples;
                 return samples;
             }, false, true);
@@ -183,7 +189,7 @@ namespace DesktopWidgets.Limits.Core.Codex
         }
 
         static (IDictionary<string, object> Result, string Error) Request(ICliSession session, Stopwatch elapsed,
-            int timeoutMs, int id, string method, string parameters = null)
+            int timeoutMs, int id, string method, string parameters = null, ServiceSnapshot snapshot = null)
         {
             string payload = parameters == null ? "" : ",\"params\":" + parameters;
             session.WriteLine($$"""{"method":"{{method}}","id":{{id}}{{payload}}}""");
@@ -196,7 +202,11 @@ namespace DesktopWidgets.Limits.Core.Codex
 
                 object response = Json.TryParse(line);
                 if (Json.Get(response, "method") != null || Json.Get(response, "id") is not int responseId || responseId != id) continue;
-                if (Json.Get(response, "error") != null) return (null, "Codex CLI отклонил запрос.");
+                if (Json.Get(response, "error") != null)
+                {
+                    if (snapshot != null) snapshot.NetworkFailure = ProviderConnection.Failed(Json.Get(response, "error.message") as string);
+                    return (null, snapshot?.NetworkFailure == true ? "Нет связи с сервером Codex." : "Codex CLI отклонил запрос.");
+                }
                 var result = Json.Obj(Json.Get(response, "result"));
                 return result == null ? (null, "Codex CLI вернул нераспознанный ответ.") : (result, null);
             }

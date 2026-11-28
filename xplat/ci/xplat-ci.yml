@@ -6,6 +6,8 @@ on:
       - 'feat/**'
     paths:
       - 'xplat/**'
+      - 'shared/limits-providers/**'
+      - 'shared/limits-menu/**'
       - 'telemetry/**'
       - '.github/workflows/xplat-ci.yml'
   pull_request:
@@ -13,6 +15,8 @@ on:
       - main
     paths:
       - 'xplat/**'
+      - 'shared/limits-providers/**'
+      - 'shared/limits-menu/**'
       - 'telemetry/**'
       - '.github/workflows/xplat-ci.yml'
   workflow_dispatch:
