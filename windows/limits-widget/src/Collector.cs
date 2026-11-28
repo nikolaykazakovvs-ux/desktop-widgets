@@ -39,6 +39,8 @@ namespace LimitsWidget
                 providers[p.Id] = p;
         }
 
+        internal bool Supports(string id) { return providers.ContainsKey(id); }
+
         public long Generation { get { return Interlocked.Read(ref generation); } }
 
         // В последнем опросе хотя бы один сервис не ответил из-за сети.

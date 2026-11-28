@@ -247,39 +247,38 @@ function Write-UpdaterReceipt($Data) {
     Write-Utf8NoBom -Path $fullReceipt -Content $json
 }
 
-function Assert-NoReparsePoint([string]$Path) {
+function Get-CheckedPathAttributes([string]$Path, [string]$Rejection = 'Reparse point (symlink/junction) rejected at path') {
     if ([string]::IsNullOrWhiteSpace($Path)) { return }
     try {
-        if (Test-Path -LiteralPath $Path) {
-            $item = Get-Item -LiteralPath $Path -Force
-            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-                throw "Reparse point (symlink/junction) rejected at path: $Path"
-            }
+        # state.json may be atomically replaced during preflight. A cached FileInfo can
+        # report -1 (all flags) when it disappears. Read the attributes in one operation.
+        $attributes = [IO.File]::GetAttributes($Path)
+        if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "${Rejection}: $Path"
         }
+        return $attributes
     } catch [IO.FileNotFoundException] {
     } catch [IO.DirectoryNotFoundException] {
     }
 }
 
+function Assert-NoReparsePoint([string]$Path) {
+    [void](Get-CheckedPathAttributes -Path $Path)
+}
+
 function Assert-NoReparsePointsInAncestors([string]$FullPath) {
     $current = [IO.DirectoryInfo]::new($FullPath)
     while ($null -ne $current) {
-        if ($current.Exists -and (($current.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
-            throw "Reparse point rejected in ancestor path: $($current.FullName)"
-        }
+        [void](Get-CheckedPathAttributes -Path $current.FullName -Rejection 'Reparse point rejected in ancestor path')
         $current = $current.Parent
     }
 }
 
 function Assert-NoReparsePointsInTree([string]$RootPath) {
-    Assert-NoReparsePoint -Path $RootPath
-    if (-not (Test-Path -LiteralPath $RootPath)) { return }
-    $rootItem = Get-Item -LiteralPath $RootPath -Force
-    if (-not $rootItem.PSIsContainer) { return }
+    $attributes = Get-CheckedPathAttributes -Path $RootPath
+    if ($null -eq $attributes -or ($attributes -band [IO.FileAttributes]::Directory) -eq 0) { return }
     foreach ($entry in Get-ChildItem -LiteralPath $RootPath -Force -Recurse) {
-        if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-            throw "Reparse point rejected inside directory tree: $($entry.FullName)"
-        }
+        [void](Get-CheckedPathAttributes -Path $entry.FullName -Rejection 'Reparse point rejected inside directory tree')
     }
 }
 
@@ -515,9 +514,7 @@ function Assert-TargetInstallationDirectory([string]$FullTargetDir, [string]$Cus
     }
     foreach ($name in ($AllowedPackageFiles + $KnownLegacyItems + @('package-manifest.json', $OwnershipMarkerName, 'state.json', 'widget.log', 'widget.log.1', '.limits-widget-backups', '.limits-widget-legacy'))) {
         $candidate = Join-Path $FullTargetDir $name
-        if (Test-Path -LiteralPath $candidate) {
-            Assert-NoReparsePointsInTree -RootPath $candidate
-        }
+        Assert-NoReparsePointsInTree -RootPath $candidate
     }
 }
 

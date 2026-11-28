@@ -2,7 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 
+#if NET10_0_OR_GREATER
+namespace DesktopWidgets.Limits.Core
+#else
 namespace LimitsWidget
+#endif
 {
     // Расчёт расхода и прогноза по истории остатка кредитов. Знаменателя у кредитов нет,
     // поэтому расход виджет считает сам: сумма падений остатка между соседними точками.

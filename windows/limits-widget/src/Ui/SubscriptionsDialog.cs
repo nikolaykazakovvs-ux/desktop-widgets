@@ -2,34 +2,38 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 
 namespace LimitsWidget
 {
-    // Настройка «Подписки…»: имя тарифа и ссылка профиля/подписки по каждому сервису.
-    // Ручное имя главнее подтверждённого поля провайдера; пустое поле — вернуться к автоматическому значению.
-    // Пишутся только services.<id>.plan и services.<id>.profileUrl; остальные поля config.json сохраняются как есть.
+    // Перезаписываются только изменённые пользователем поля. Остальные ключи берутся из файла на момент сохранения.
     sealed class SubscriptionsDialog : Window
     {
         sealed class Row
         {
             public string Id;
-            public TextBox Plan, Profile;
+            public bool WasEnabled;
+            public string OriginalPlan, OriginalUrl, OriginalProfile;
+            public CheckBox Enabled;
+            public TextBox Plan, Url, Profile;
             public TextBlock Error;
         }
 
         readonly string configPath;
         readonly List<Row> rows = new List<Row>();
 
-        public SubscriptionsDialog(Config cfg, IList<ServiceSnapshot> snaps, Theme t)
+        public SubscriptionsDialog(Config cfg, IList<ServiceSnapshot> snaps, Theme t, Action<string> openQuotaPage)
         {
             configPath = cfg.FilePath;
             Title = "Подписки — Лимиты нейросетей";
             WindowStyle = WindowStyle.SingleBorderWindow;
-            ResizeMode = ResizeMode.NoResize;
-            SizeToContent = SizeToContent.WidthAndHeight;
+            Width = 545;
+            Height = Math.Min(650, SystemParameters.WorkArea.Height);
+            MinWidth = 360;
+            MinHeight = 250;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             ShowInTaskbar = false;
             FontFamily = CardView.UiFont;
@@ -38,7 +42,7 @@ namespace LimitsWidget
             Foreground = t.Text;
             UseLayoutRounding = true;
 
-            var root = new StackPanel { Margin = new Thickness(18, 14, 18, 14), Width = 460 };
+            var root = new StackPanel { Margin = new Thickness(16, 10, 16, 0) };
             root.Children.Add(new TextBlock
             {
                 Text = "Название тарифа: введённое вручную главнее определённого автоматически. Пустое поле — использовать автоматическое значение (если провайдер его сообщает).",
@@ -50,18 +54,23 @@ namespace LimitsWidget
             {
                 var svc = cfg.Svc(id);
                 var snap = snaps != null ? snaps.FirstOrDefault(s => s.Id == id) : null;
-                var row = new Row { Id = id };
+                var row = new Row { Id = id, WasEnabled = svc.Enabled && cfg.Order.Contains(id, StringComparer.OrdinalIgnoreCase) };
                 var box = new Border { BorderBrush = t.CardBorder, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 8, 12, 10), Margin = new Thickness(0, 0, 0, 8) };
                 var g = new Grid();
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                for (int i = 0; i < 5; i++) g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                for (int i = 0; i < 7; i++) g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
                 string head = svc.Title ?? id;
-                if (!svc.Enabled) head += " (выключен в config.json)";
                 var title = new TextBlock { Text = head, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4), TextTrimming = TextTrimming.CharacterEllipsis };
-                Grid.SetColumnSpan(title, 2);
+                title.ToolTip = head;
                 g.Children.Add(title);
+
+                row.Enabled = new CheckBox { Content = "Собирать лимиты", IsChecked = row.WasEnabled, TabIndex = tab++, Foreground = t.Text };
+                AutomationProperties.SetName(row.Enabled, head + " — собирать лимиты");
+                Grid.SetColumn(row.Enabled, 1);
+                row.Enabled.HorizontalAlignment = HorizontalAlignment.Right;
+                g.Children.Add(row.Enabled);
 
                 string auto = snap != null && !string.IsNullOrEmpty(snap.AutoPlan)
                     ? snap.AutoPlan + " — " + (snap.AutoPlanSource ?? "поле провайдера")
@@ -69,18 +78,38 @@ namespace LimitsWidget
                 AddPair(g, 1, "Автоматически:", new TextBlock { Text = auto, TextWrapping = TextWrapping.Wrap, Foreground = t.Text2 }, t, null);
 
                 row.Plan = new TextBox { Text = svc.Plan ?? "", MaxLength = 40, TabIndex = tab++, Margin = new Thickness(0, 2, 0, 2) };
-                System.Windows.Automation.AutomationProperties.SetName(row.Plan, "Название тарифа " + (svc.Title ?? id) + " вручную");
+                AutomationProperties.SetName(row.Plan, "Название тарифа " + (svc.Title ?? id) + " вручную");
                 AddPair(g, 2, "Тариф _вручную:", row.Plan, t, row.Plan);
 
                 string def = DefaultProfile(id);
                 bool custom = !string.IsNullOrEmpty(svc.ProfileUrl) && svc.ProfileUrl != def;
                 row.Profile = new TextBox { Text = custom ? svc.ProfileUrl : "", TabIndex = tab++, Margin = new Thickness(0, 2, 0, 2) };
-                System.Windows.Automation.AutomationProperties.SetName(row.Profile, "Ссылка на профиль и подписку " + (svc.Title ?? id));
+                AutomationProperties.SetName(row.Profile, "Ссылка на профиль и подписку " + (svc.Title ?? id));
                 AddPair(g, 3, "_Ссылка профиля:", row.Profile, t, row.Profile);
 
+                var defaultUrl = PlanResolver.SafeUrl(new Config().Svc(id).Url);
+                row.Url = new TextBox { Text = svc.Url == defaultUrl ? "" : svc.Url ?? "", TabIndex = tab++ };
+                AutomationProperties.SetName(row.Url, head + " — страница лимитов");
+                AddPair(g, 4, "Страница _лимитов:", row.Url, t, row.Url);
+                var open = new Button { Content = "Открыть страницу лимитов", HorizontalAlignment = HorizontalAlignment.Left,
+                    Margin = new Thickness(0, 3, 0, 3), Padding = new Thickness(6, 2, 6, 2), TabIndex = tab++ };
+                AutomationProperties.SetName(open, "Страница лимитов · " + head);
+                string initialUrl = row.Url.Text;
+                Func<string> quotaUrl = () => PlanResolver.SafeUrl(row.Url.Text == initialUrl ? svc.Url
+                    : string.IsNullOrWhiteSpace(row.Url.Text) ? defaultUrl : row.Url.Text);
+                open.IsEnabled = openQuotaPage != null && quotaUrl() != null;
+                row.Url.TextChanged += (s, e) => open.IsEnabled = openQuotaPage != null && quotaUrl() != null;
+                open.Click += (s, e) => { string url = quotaUrl(); if (url != null && openQuotaPage != null) openQuotaPage(url); };
+                Grid.SetRow(open, 5);
+                Grid.SetColumn(open, 1);
+                g.Children.Add(open);
+                row.OriginalPlan = row.Plan.Text;
+                row.OriginalUrl = row.Url.Text;
+                row.OriginalProfile = row.Profile.Text;
+
                 row.Error = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 11, Foreground = t.Muted,
-                    Text = def != null ? "Пусто — " + def : "Пусто — ссылки нет: страница профиля этого сервиса не подтверждена." };
-                Grid.SetRow(row.Error, 4);
+                    Text = "Пустое поле использует стандартный адрес, если он задан." };
+                Grid.SetRow(row.Error, 6);
                 Grid.SetColumn(row.Error, 1);
                 g.Children.Add(row.Error);
 
@@ -89,14 +118,17 @@ namespace LimitsWidget
                 rows.Add(row);
             }
 
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 6, 0, 0) };
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(16, 8, 16, 12) };
             var save = new Button { Content = "Сохранить", IsDefault = true, MinWidth = 96, Padding = new Thickness(10, 3, 10, 3), TabIndex = tab++ };
             var cancel = new Button { Content = "Отмена", IsCancel = true, MinWidth = 96, Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(8, 0, 0, 0), TabIndex = tab++ };
-            save.Click += (s, e) => Save(t);
+            save.Click += (s, e) => { if (TrySave(t)) DialogResult = true; };
             buttons.Children.Add(save);
             buttons.Children.Add(cancel);
-            root.Children.Add(buttons);
-            Content = root;
+            var layout = new DockPanel();
+            DockPanel.SetDock(buttons, Dock.Bottom);
+            layout.Children.Add(buttons);
+            layout.Children.Add(new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+            Content = layout;
             Loaded += (s, e) => { if (rows.Count > 0) Keyboard.Focus(rows[0].Plan); };
         }
 
@@ -129,31 +161,44 @@ namespace LimitsWidget
             return PlanResolver.SafeUrl(c.Svc(id).ProfileUrl);
         }
 
-        void Save(Theme t)
+        internal bool TrySave(Theme t)
         {
-            bool ok = true;
             foreach (var r in rows)
             {
-                string url = r.Profile.Text.Trim();
-                if (url.Length > 0 && PlanResolver.SafeUrl(url) == null)
+                foreach (var field in new[] { r.Profile, r.Url })
                 {
-                    ok = false;
+                    if (field.Text == (field == r.Url ? r.OriginalUrl : r.OriginalProfile)) continue;
+                    string url = field.Text.Trim();
+                    if (url.Length == 0 || PlanResolver.SafeUrl(url) != null) continue;
                     r.Error.Text = "Нужен адрес https://…";
                     r.Error.Foreground = new SolidColorBrush(t.Danger);
-                    Keyboard.Focus(r.Profile);
+                    Keyboard.Focus(field);
+                    return false;
                 }
             }
-            if (!ok) return;
+            var changed = rows.Where(r => (r.Enabled.IsChecked == true) != r.WasEnabled || r.Plan.Text != r.OriginalPlan
+                || r.Profile.Text != r.OriginalProfile || r.Url.Text != r.OriginalUrl).ToList();
+            if (changed.Count == 0) return true;
             bool written;
             try
             {
                 written = ConfigFile.Update(configPath, root =>
                 {
-                    foreach (var r in rows)
+                    foreach (var r in changed)
                     {
+                        bool enabled = r.Enabled.IsChecked == true;
                         var o = ConfigFile.Service(root, r.Id);
-                        ConfigFile.Set(o, "plan", r.Plan.Text);
-                        ConfigFile.Set(o, "profileUrl", r.Profile.Text.Trim().Length > 0 ? PlanResolver.SafeUrl(r.Profile.Text) : null);
+                        if (enabled != r.WasEnabled)
+                        {
+                            o["enabled"] = enabled;
+                            // У пользователя может быть сокращённый order. Добавляем в него только явно включённый источник.
+                            var order = Json.Arr(Json.Get(root, "order"));
+                            if (enabled && order != null && order.Count > 0 && !order.Any(id => string.Equals(Json.Str(id), r.Id, StringComparison.OrdinalIgnoreCase)))
+                                root["order"] = order.Concat(new object[] { r.Id }).ToArray();
+                        }
+                        if (r.Plan.Text != r.OriginalPlan) ConfigFile.Set(o, "plan", r.Plan.Text);
+                        if (r.Profile.Text != r.OriginalProfile) ConfigFile.Set(o, "profileUrl", PlanResolver.SafeUrl(r.Profile.Text));
+                        if (r.Url.Text != r.OriginalUrl) ConfigFile.Set(o, "url", PlanResolver.SafeUrl(r.Url.Text));
                     }
                 });
             }
@@ -165,9 +210,9 @@ namespace LimitsWidget
             if (!written)
             {
                 MessageBox.Show(this, "Не удалось сохранить config.json (файл не разобран или недоступен). Исправьте его вручную.", Title, MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
+                return false;
             }
-            DialogResult = true;
+            return true;
         }
     }
 }

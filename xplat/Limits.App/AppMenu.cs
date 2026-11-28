@@ -1,0 +1,240 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Controls.Primitives;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using DesktopWidgets.Limits.Menu;
+using DesktopWidgets.Limits.Platform;
+
+namespace DesktopWidgets.Limits.App
+{
+    public sealed partial class App
+    {
+        readonly Dictionary<WidgetCommand, NativeMenuItem> trayCommands = new();
+        readonly MacLoginItem loginItem = MacLoginItem.ForCurrentApp();
+
+        readonly WindowsLoginItem windowsLoginItem = WindowsLoginItem.ForCurrentApp();
+
+        MacLoginItem.Registration? LoginRegistration() =>
+            OperatingSystem.IsWindows() ? windowsLoginItem?.IsEnabled switch
+            {
+                true => MacLoginItem.Registration.Enabled,
+                false => MacLoginItem.Registration.NotRegistered,
+                null => null
+            } : loginItem?.Status;
+
+        WidgetMenuEntry[] MenuEntries(bool tray) => WidgetMenu.Build(tray, Card.IsVisible, loginItem != null || windowsLoginItem != null);
+
+        void OpenCardMenu(Control anchor, bool header, bool preview = false)
+        {
+            var menu = new ContextMenu { Placement = header ? PlacementMode.BottomEdgeAlignedRight : PlacementMode.Pointer };
+            if (preview)
+            {
+                previewMenuOpen = true;
+                menu.Closed += (_, _) => previewMenuOpen = false;
+            }
+            var registration = LoginRegistration();
+            foreach (var entry in MenuEntries(false)) menu.Items.Add(CardMenuControl(entry, registration));
+            menu.Open(anchor);
+        }
+
+        Control CardMenuControl(WidgetMenuEntry entry, MacLoginItem.Registration? registration)
+        {
+            if (entry.Command == WidgetCommand.Separator) return new Separator();
+            var (label, check, enabled) = MenuState(entry, registration);
+            var item = new MenuItem { Header = label, IsEnabled = enabled };
+            if (check.HasValue)
+            {
+                item.ToggleType = MenuItemToggleType.CheckBox;
+                item.IsChecked = check.Value;
+            }
+            foreach (var child in entry.Children) item.Items.Add(CardMenuControl(child, registration));
+            if (entry.Children.Length == 0) item.Click += (_, _) => Execute(entry.Command);
+            return item;
+        }
+
+        NativeMenu CreateTrayMenu()
+        {
+            NativeMenu Build(WidgetMenuEntry[] entries)
+            {
+                var menu = new NativeMenu();
+                foreach (var entry in entries)
+                {
+                    if (entry.Command == WidgetCommand.Separator)
+                    {
+                        menu.Items.Add(new NativeMenuItemSeparator());
+                        continue;
+                    }
+                    var item = new NativeMenuItem(entry.Label);
+                    if (entry.Children.Length > 0) item.Menu = Build(entry.Children);
+                    else item.Click += (_, _) => Execute(entry.Command);
+                    menu.Items.Add(item);
+                    trayCommands.Add(entry.Command, item);
+                }
+                return menu;
+            }
+            var menu = Build(MenuEntries(true));
+            menu.NeedsUpdate += (_, _) => SyncTray();
+            menu.Opening += (_, _) => { trayMenuOpen = true; DismissPreview(true); };
+            menu.Closed += (_, _) => trayMenuOpen = false;
+            return menu;
+        }
+
+        void SyncTray()
+        {
+            if (trayCommands.Count == 0) return;
+            var registration = LoginRegistration();
+            void Sync(WidgetMenuEntry entry)
+            {
+                if (entry.Command == WidgetCommand.Separator) return;
+                var item = trayCommands[entry.Command];
+                var (label, check, enabled) = MenuState(entry, registration);
+                item.Header = label;
+                item.IsEnabled = enabled;
+                if (check.HasValue)
+                {
+                    item.ToggleType = MenuItemToggleType.CheckBox;
+                    item.IsChecked = check.Value;
+                }
+                foreach (var child in entry.Children) Sync(child);
+            }
+            foreach (var entry in MenuEntries(true)) Sync(entry);
+        }
+
+        (string Label, bool? Check, bool Enabled) MenuState(WidgetMenuEntry entry, MacLoginItem.Registration? registration)
+        {
+            var command = entry.Command;
+            string label = command switch
+            {
+                WidgetCommand.Opacity => entry.Label + $" · {State.BackgroundOpacity * 100:0}%",
+                WidgetCommand.Scale => entry.Label + $" · {State.Scale * 100:0}%",
+                WidgetCommand.LaunchAtLogin when registration == MacLoginItem.Registration.RequiresApproval =>
+                    entry.Label + " · разрешить в macOS…",
+                _ => entry.Label
+            };
+            bool? check = command switch
+            {
+                WidgetCommand.AlwaysOnTop => Card.Topmost,
+                WidgetCommand.LockPosition => State.Locked,
+                WidgetCommand.Compact => State.Compact,
+                WidgetCommand.ThemeSystem => State.Theme == "auto",
+                WidgetCommand.ThemeLight => State.Theme == "light",
+                WidgetCommand.ThemeDark => State.Theme == "dark",
+                WidgetCommand.LaunchAtLogin => registration == MacLoginItem.Registration.Enabled,
+                _ => null
+            };
+            bool enabled = command switch
+            {
+                WidgetCommand.Refresh => !Controller.IsRefreshing,
+                WidgetCommand.ResetOrder => State.CardOrder.Count > 0,
+                WidgetCommand.OpacityLess => State.BackgroundOpacity > StateStore.MinBackgroundOpacity,
+                WidgetCommand.OpacityMore => State.BackgroundOpacity < 1,
+                WidgetCommand.ScaleLess => State.Scale > StateStore.MinScale,
+                WidgetCommand.ScaleMore => State.Scale < StateStore.MaxScale,
+                WidgetCommand.LaunchAtLogin => registration.HasValue,
+                _ => true
+            };
+            return (label, check, enabled);
+        }
+
+        void Execute(WidgetCommand command)
+        {
+            switch (command)
+            {
+                case WidgetCommand.ShowHide: ToggleCard(); return;
+                case WidgetCommand.Refresh: _ = Controller.RefreshAsync(); return;
+                case WidgetCommand.AlwaysOnTop: ToggleTopmost(); return;
+                case WidgetCommand.Settings: OpenSettings(false); return;
+                case WidgetCommand.Subscriptions: OpenSettings(true); return;
+                case WidgetCommand.OpenConfig: _ = OpenWidgetData(true); return;
+                case WidgetCommand.OpenFolder: _ = OpenWidgetData(false); return;
+                case WidgetCommand.Quit:
+                    ((IClassicDesktopStyleApplicationLifetime)ApplicationLifetime).Shutdown();
+                    return;
+                case WidgetCommand.LaunchAtLogin:
+                    string error = OperatingSystem.IsWindows() ? windowsLoginItem?.Toggle() : loginItem?.Toggle();
+                    if (error != null) ShowMenuError(error);
+                    SyncTray();
+                    return;
+                case WidgetCommand.ResetOrder:
+                    State.SaveCardOrder(Array.Empty<string>());
+                    Card.SetProviders(VisibleServices());
+                    if (previewCard?.IsVisible == true) UpdatePreviewProviders(VisibleServices());
+                    SyncTray();
+                    return;
+                case WidgetCommand.LockPosition:
+                    State.Locked = !State.Locked;
+                    State.Save();
+                    SyncTray();
+                    return;
+                case WidgetCommand.Compact: State.Compact = !State.Compact; break;
+                case WidgetCommand.ThemeSystem: State.Theme = "auto"; break;
+                case WidgetCommand.ThemeLight: State.Theme = "light"; break;
+                case WidgetCommand.ThemeDark: State.Theme = "dark"; break;
+                case WidgetCommand.OpacityLess:
+                case WidgetCommand.OpacityMore:
+                    State.BackgroundOpacity = Adjust(State.BackgroundOpacity, command == WidgetCommand.OpacityMore, StateStore.MinBackgroundOpacity, 1);
+                    break;
+                case WidgetCommand.ScaleLess:
+                case WidgetCommand.ScaleMore:
+                    State.Scale = Adjust(State.Scale, command == WidgetCommand.ScaleMore, StateStore.MinScale, StateStore.MaxScale);
+                    break;
+                default: return;
+            }
+            State.Save();
+            ApplyAppearance();
+            SyncTray();
+        }
+
+        static double Adjust(double value, bool increase, double min, double max) =>
+            Math.Clamp(Math.Round(value + (increase ? .05 : -.05), 2), min, max);
+
+        async Task OpenWidgetData(bool configuration)
+        {
+            try
+            {
+                IStorageItem target;
+                if (configuration)
+                {
+                    if (!File.Exists(State.ConfigPath)) State.Save();
+                    target = await Card.StorageProvider.TryGetFileFromPathAsync(new Uri(State.ConfigPath));
+                }
+                else
+                    target = await Card.StorageProvider.TryGetFolderFromPathAsync(new Uri(Controller.Paths.ConfigDirectory));
+                using (target)
+                {
+                    if (target != null && await Card.Launcher.LaunchFileAsync(target)) return;
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowMenuError(ex.Message);
+                return;
+            }
+            ShowMenuError(configuration ? "Не удалось открыть файл настроек виджета." : "Не удалось открыть папку виджета.");
+        }
+
+        void ShowMenuError(string message)
+        {
+            DismissPreview(true);
+            var content = new StackPanel { Margin = new Thickness(16), Spacing = 14 };
+            var close = new Button { Content = "Закрыть", HorizontalAlignment = HorizontalAlignment.Right, IsDefault = true, IsCancel = true };
+            var window = new Window
+            {
+                Title = "Лимиты нейросетей", Width = 380, SizeToContent = SizeToContent.Height,
+                CanResize = false, Topmost = Card.Topmost, WindowStartupLocation = WindowStartupLocation.CenterScreen, Content = content
+            };
+            content.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap });
+            content.Children.Add(close);
+            close.Click += (_, _) => window.Close();
+            if (Card.IsVisible) _ = window.ShowDialog(Card);
+            else window.Show();
+        }
+    }
+}

@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- UI «Лимитов» на Avalonia: одно приложение для Windows, macOS и Linux. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>DesktopWidgets.Limits.App</RootNamespace>
+    <AssemblyName>LimitsXplat</AssemblyName>
+    <ApplicationIcon>Assets/LimitsWidget.ico</ApplicationIcon>
+    <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+  </PropertyGroup>
+  <ItemGroup>
+    <AvaloniaResource Include="Assets/**" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.1.5" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.1.5" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.5" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Limits.Core\Limits.Core.csproj" />
+    <ProjectReference Include="..\Limits.Platform\Limits.Platform.csproj" />
+  </ItemGroup>
+  <Target Name="IncludeDistributionNotices" AfterTargets="Publish" Condition="'$(SelfContained)' == 'true'">
+    <ItemGroup>
+      <_RuntimeNotice Include="%(ResolvedRuntimePack.PackageDirectory)/LICENSE.TXT;%(ResolvedRuntimePack.PackageDirectory)/THIRD-PARTY-NOTICES.TXT" />
+    </ItemGroup>
+    <Copy SourceFiles="%(_RuntimeNotice.Identity)" Condition="Exists('%(_RuntimeNotice.Identity)')" DestinationFolder="$(PublishDir)/Notices/dotnet" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)../packaging/ThirdPartyNotices.txt;$(MSBuildThisFileDirectory)../../LICENSE" DestinationFolder="$(PublishDir)/Notices" />
+  </Target>
+</Project>

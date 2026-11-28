@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using DesktopWidgets.Limits.Providers;
 
 namespace LimitsWidget
 {
@@ -176,33 +177,18 @@ namespace LimitsWidget
         // Ответ account/usage/read (GetAccountTokenUsageResponse); null — ответ не распознан.
         public static TokenActivity Parse(object result, DateTime measuredUtc)
         {
-            if (Json.Obj(result) == null) return null;
-            var summary = Json.Get(result, "summary");
-            var buckets = Json.Get(result, "dailyUsageBuckets");
-            if (Json.Obj(summary) == null && buckets == null) return null;
-            var a = new TokenActivity { MeasuredAt = measuredUtc };
-            a.LifetimeTokens = Long(Json.Get(summary, "lifetimeTokens"));
-            a.PeakDailyTokens = Long(Json.Get(summary, "peakDailyTokens"));
-            a.CurrentStreakDays = Long(Json.Get(summary, "currentStreakDays"));
-            a.LongestStreakDays = Long(Json.Get(summary, "longestStreakDays"));
-            a.LongestRunningTurnSec = Long(Json.Get(summary, "longestRunningTurnSec"));
-            var arr = Json.Arr(buckets);
-            if (arr != null)
+            var activity = CodexTokenActivity.Parse(result, measuredUtc);
+            if (activity == null) return null;
+            return new TokenActivity
             {
-                var byDate = new SortedDictionary<DateTime, long?>();
-                foreach (var b in arr)
-                {
-                    DateTime date;
-                    if (!TryDate(Json.Str(Json.Get(b, "startDate")), out date)) continue;
-                    long? t = Long(Json.Get(b, "tokens"));
-                    long? prev;
-                    // повтор даты — сумма известных значений; неизвестное к известному не добавляет ноль
-                    if (byDate.TryGetValue(date, out prev)) byDate[date] = prev.HasValue && t.HasValue ? prev + t : prev ?? t;
-                    else byDate[date] = t;
-                }
-                a.Days = byDate.Select(kv => new DailyTokens { Date = kv.Key, Tokens = kv.Value }).ToList();
-            }
-            return a;
+                MeasuredAt = activity.MeasuredAt,
+                LifetimeTokens = activity.LifetimeTokens,
+                PeakDailyTokens = activity.PeakDailyTokens,
+                CurrentStreakDays = activity.CurrentStreakDays,
+                LongestStreakDays = activity.LongestStreakDays,
+                LongestRunningTurnSec = activity.LongestRunningTurnSec,
+                Days = activity.Days == null ? null : activity.Days.Select(d => new DailyTokens { Date = d.Date, Tokens = d.Tokens }).ToList()
+            };
         }
 
         // Семь календарных дней, оканчивающихся сегодняшним (или последним днём ответа, если он позже): пропуск — null.
@@ -612,7 +598,7 @@ namespace LimitsWidget
     {
         static readonly object SaveGate = new object();
         static readonly string[] KnownKeys = { "left", "top", "topmost", "hidden", "locked", "compact", "autostartInitialized", "trayPromoted",
-            "theme", "bgOpacity", "scale", "cardOrder", "cache", "creditLog", "attempts", "activityExpanded", "stateVersion" };
+            "theme", "bgOpacity", "scale", "cardOrder", "layout", "selectedProvider", "cache", "creditLog", "attempts", "activityExpanded", "stateVersion" };
         readonly object gate = new object();
         readonly Dictionary<string, object> cache = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, long> cacheGeneration = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
@@ -627,6 +613,8 @@ namespace LimitsWidget
         public string FilePath;
         public double? Left, Top;
         public bool Topmost, Locked, Compact;
+        public string Layout = DesktopWidgets.Limits.Menu.WidgetLayout.Tabs;
+        public string SelectedProvider;
         public bool Hidden;   // карточка свёрнута в трей (окно скрыто)
         public bool AutostartInitialized, TrayPromoted;   // однократные действия первого запуска
         public string Theme = "auto";
@@ -646,6 +634,8 @@ namespace LimitsWidget
             s.Top = Json.Num(Json.Get(root, "top"));
             s.Topmost = Json.Bool(Json.Get(root, "topmost")) == true;
             s.Hidden = Json.Bool(Json.Get(root, "hidden")) == true;
+            s.Layout = DesktopWidgets.Limits.Menu.WidgetLayout.Normalize(Json.Str(Json.Get(root, "layout")));
+            s.SelectedProvider = Json.Get(root, "selectedProvider") as string;
             s.Locked = Json.Bool(Json.Get(root, "locked")) == true;
             s.Compact = Json.Bool(Json.Get(root, "compact")) == true;
             s.AutostartInitialized = Json.Bool(Json.Get(root, "autostartInitialized")) == true;
@@ -773,6 +763,8 @@ namespace LimitsWidget
                 d["top"] = Top;
                 d["topmost"] = Topmost;
                 d["hidden"] = Hidden;
+                d["layout"] = Layout;
+                d["selectedProvider"] = SelectedProvider;
                 d["locked"] = Locked;
                 d["compact"] = Compact;
                 d["autostartInitialized"] = AutostartInitialized;

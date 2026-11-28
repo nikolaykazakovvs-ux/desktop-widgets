@@ -1,12 +1,22 @@
 # Desktop Widgets
 
-[Русский](README.ru.md) · [Project page](https://nikolaykazakovvs-ux.github.io/desktop-widgets/) · [AI Limits 1.1 guide](docs/limits-widget.md) · [Download v0.2.0 / v0.1.1](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases)
+[Русский](README.ru.md) · [Project page](https://nikolaykazakovvs-ux.github.io/desktop-widgets/) · [AI Limits guide](xplat/README.md) · [Release v0.3.0](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.3.0)
 
-Two independent Windows widgets. **System Resources** monitors your computer and keeps a detailed network journal. **AI Limits** shows subscription usage windows, reset times, credits and token activity. Use either on its own. Native C# and Windows Presentation Foundation (WPF); the application interface is currently Russian.
+**AI Limits** shows subscription usage, resets, credits and Codex token activity on Windows and macOS. **System Resources** is a separate Windows widget for hardware readings and network history. Both have a Russian-language interface.
 
 ## Download and run
 
-Public prerelease collection: **v0.2.0** (AI Limits 1.1.0) and **v0.1.1** (System Resources 1.1.1). Requirements: **Windows 10/11 x64 and .NET Framework 4.8**. macOS and Linux are planned separately; neither has an implementation or download yet.
+AI Limits v0.3.0 includes the .NET runtime. Choose the archive for your machine and extract it.
+
+| Application | Download | Start |
+| --- | --- | --- |
+| AI Limits v0.3.0 | [Windows x64](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.3.0/Limits-win-x64.zip) | Open `LimitsXplat.exe`. For an existing WPF installation, see the import instructions below before opening it. |
+| AI Limits v0.3.0 | [macOS · Apple Silicon](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.3.0/Limits-osx-arm64.zip) | Move `Лимиты.app` to Applications and open it in Finder. |
+| AI Limits v0.3.0 | [macOS · Intel](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.3.0/Limits-osx-x64.zip) | Move `Лимиты.app` to Applications and open it in Finder. |
+
+The Mac bundles carry an ad hoc signature and have no Apple notarization. The Windows executable is unsigned. Download the package from the [v0.3.0 release](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.3.0).
+
+The classic WPF editions require Windows 10/11 x64 and .NET Framework 4.8.
 
 | Application | Download | Start |
 | --- | --- | --- |
@@ -20,7 +30,7 @@ The resources installer installs for the current user into a new/empty dedicated
 
 The optional checkbox “Локальный датчик температуры процессора (с драйвером PawnIO)” installs a separate local helper with normal Windows administrator approval. It can also be added later through “Установить локальный датчик температуры…” in the tray menu. The main widget runs as a regular user. The helper reads CPU sensors directly through the LibreHardwareMonitor library and exports a protected local file; it opens no network listener and starts no web server. Existing external LibreHardwareMonitor installations are left untouched. Widget uninstall offers helper removal separately; the shared PawnIO driver is retained. [Design and verification boundaries](docs/sensor-security.md).
 
-Click the tray icon to show or hide a card. Default hotkeys: **Ctrl+Alt+R** for resources, **Ctrl+Alt+L** for limits. Tray menus offer themes, scale, opacity, pinning, startup and exit. First launch does not automatically enable Windows startup or change tray icon visibility. Data is stored beside the application, so ZIP distributions need a writable folder. Another copy may show an already-running instance of the same widget.
+In the classic WPF editions, click the tray icon to show or hide a card. Default hotkeys: **Ctrl+Alt+R** for resources, **Ctrl+Alt+L** for limits. Tray menus offer themes, scale, opacity, pinning, startup and exit. First launch does not automatically enable Windows startup or change tray icon visibility. Data is stored beside the application, so ZIP distributions need a writable folder. Another copy may show an already-running instance of the same widget.
 
 ## System Resources
 
@@ -66,6 +76,24 @@ On 18 October 2026, the optional helper was installed on a real Windows host usi
 
 ## AI Limits
 
+### Windows and macOS · v0.3.0
+
+Open **«Подписки…»** and enable the providers you use. A fresh install starts with every source off. Each provider needs a compatible local CLI or supported local source and its own account session. Kimi reads the **Kimi Code CLI** session. If the card shows «Войти в Kimi Code», use that button to sign in.
+
+The header switches between **tabs** (one card at a time) and a **feed** of separate cards. Hovering over the tray or menu bar icon opens a second view while the desktop widget keeps its position, selection and visibility. Codex displays seven-day account activity and available free resets when reported. Viewing the reset count is read-only.
+
+![Actual macOS tabs with Kimi selected, displaying only fixture data](docs/images/limits-tabs-fixture.png)
+
+**Migrating a WPF setup on Windows.** To copy your supported preferences, run the following command from the extracted v0.3.0 folder **before its first launch**. Replace the path with the folder containing your existing WPF settings.
+
+```powershell
+.\LimitsXplat.exe --import-wpf-settings "C:\Widgets\LimitsWidget"
+```
+
+Import copies settings into a separate profile and opens the new widget. The original WPF files stay in place. [Cross-platform guide](xplat/README.md) · [Platform and verification details](docs/limits-widget-parity.md).
+
+### Classic Windows WPF edition · 1.1.0 (v0.2.0)
+
 Claude Code, Kimi Code, Antigravity and GPT / Codex in one card: available usage windows, reset times, credits, extra usage and 7-day Codex token activity when a source returns them. Each provider header displays the service icon and title, a subscription badge with provenance tooltip (`manual > confirmed provider field > unknown`), separate quota (`url`) and verified account/billing (`profileUrl`) links with copy support, and observation status/time. A failed refresh retains a previous valid snapshot marked stale (`lastGood` is tracked separately from `latestAttempt`). Missing data is never interpreted as zero usage.
 
 [![AI Limits: actual application with test data](docs/images/limits-card.png)](docs/images/limits-card.png)
@@ -85,17 +113,21 @@ Actual application interface; demo data. No personal account snapshot is shown.
 
 ## Data and privacy
 
-Settings, snapshots and journals stay beside the applications. AI Limits 1.1.0 also publishes a private `%LOCALAPPDATA%\DesktopWidgets\telemetry\quotas-snapshot.json` (contract 1.0.0, current user only); the Resources source on `main` adds `hardware-snapshot.json` there, which the released Resources 1.1.1 does not include yet. Resources probes its configured ping host, reads the protected local sensor file and can query independently configured external sensors; limits queries explicitly enabled sources. Exports can include device/process/adapter names, paths and activity history. Inspect and redact before sharing. Personal configuration, account data and logs are excluded from the repository and public archives.
+AI Limits v0.3.0 writes its own user-local `quotas-snapshot.json`, using the same observations as the cards and telemetry contract 1.0.0. The default locations are `%LOCALAPPDATA%\DesktopWidgets\limits-xplat\telemetry\quotas-snapshot.json` on Windows and `~/Library/Application Support/DesktopWidgets/limits-xplat/telemetry/quotas-snapshot.json` on macOS. A provider value without a confirmed observation time remains unknown in quota telemetry. [Snapshot details](xplat/README.md#снимок-квот).
 
-The project page is static HTML, without analytics, account queries or external fonts. It uses actual WPF exports: real system readings for resources and controlled demo data for network history and limits.
+The classic WPF editions store settings and journals beside the applications. AI Limits 1.1.0 also publishes a private `%LOCALAPPDATA%\DesktopWidgets\telemetry\quotas-snapshot.json` (contract 1.0.0, current user only); the Resources source on `main` adds `hardware-snapshot.json` there, which the released Resources 1.1.1 does not include yet. Resources probes its configured ping host, reads the protected local sensor file and can query independently configured external sensors; limits queries explicitly enabled sources. Exports can include device/process/adapter names, paths and activity history. Inspect and redact before sharing. Personal configuration, account data and logs are excluded from the repository and public archives.
+
+The project page is static HTML, without analytics, account queries or external fonts. The screenshots show the actual applications with real system readings for Resources and controlled demo data for network history and AI Limits.
 
 ## Widgets Bridge
 
-The widgets publish private local snapshots in `%LOCALAPPDATA%\DesktopWidgets\telemetry` (contract 1.0.0; the optional `api_limits` extension is described in the contract documents). **Widgets Bridge** (`widgets-bridge`, source in `telemetry/`) reads these snapshots, checks the contract and freshness, and gives verified facts to AI agents through the command line (`widgets-bridge facts --json`) or MCP (Model Context Protocol). It only reads published snapshots: it does not query providers or the system and does not choose executors. It is installed from `telemetry/packaging` (`Install-Bridge.ps1`; the optional `-RegisterClients` flag adds the MCP server to detected clients: Claude Code, Codex, Kimi Code, Antigravity); see the [installation guide](docs/ai-telemetry-installation.md). It is not part of the prebuilt releases yet; installation has been verified in an isolated directory only.
+The Windows WPF producers publish private local snapshots in `%LOCALAPPDATA%\DesktopWidgets\telemetry` (contract 1.0.0; the optional `api_limits` extension is described in the contract documents). **Widgets Bridge** (`widgets-bridge`, source in `telemetry/`) reads these snapshots, checks the contract and freshness, and gives verified facts to AI agents through the command line (`widgets-bridge facts --json`) or MCP (Model Context Protocol). It only reads published snapshots: it does not query providers or the system and does not choose executors. It is installed from `telemetry/packaging` (`Install-Bridge.ps1`; the optional `-RegisterClients` flag adds the MCP server to detected clients: Claude Code, Codex, Kimi Code, Antigravity); see the [installation guide](docs/ai-telemetry-installation.md). It is not part of the prebuilt releases yet; installation has been verified in an isolated directory only.
 
 ## Developers
 
-Sources: windows/resources-widget and windows/limits-widget. docs is a standalone GitHub Pages site, without a build step. Builds require Windows PowerShell and the .NET Framework 4.8 compiler; no separate .NET SDK is required.
+The cross-platform Limits application uses Avalonia and .NET 10. Both desktop implementations compile provider parsing and menu definitions from `shared/`. [Build and test the Avalonia edition](xplat/README.md#сборка-и-проверка).
+
+WPF sources are in `windows/resources-widget` and `windows/limits-widget`. docs is a standalone GitHub Pages site, without a build step. Builds require Windows PowerShell and the .NET Framework 4.8 compiler; no separate .NET SDK is required.
 
 Run in Windows PowerShell from the repository root; intended for developers or the Codex agent:
 

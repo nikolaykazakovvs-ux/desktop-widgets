@@ -3,7 +3,7 @@ using System.Windows.Markup;
 
 namespace LimitsWidget
 {
-    // Плоское контекстное меню в цветах темы (без подменю: параметры переключаются по кругу).
+    // Меню карточки и трея. Навигация и открытие подменю управляются штатным MenuItem.
     static class MenuStyles
     {
         const string NS = "xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'";
@@ -32,13 +32,36 @@ namespace LimitsWidget
   <Setter Property='Template'>
     <Setter.Value>
       <ControlTemplate TargetType='MenuItem'>
-        <Border x:Name='bd' Background='Transparent' CornerRadius='5' Padding='8,6,16,6' Margin='4,0'>
-          <ContentPresenter ContentSource='Header' RecognizesAccessKey='False'/>
-        </Border>
+        <Grid>
+          <Border x:Name='bd' Background='Transparent' CornerRadius='5' Padding='8,6' Margin='4,0'>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width='18'/><ColumnDefinition Width='*'/>
+                <ColumnDefinition Width='Auto'/><ColumnDefinition Width='14'/>
+              </Grid.ColumnDefinitions>
+              <TextBlock x:Name='mark' Text='✓' Visibility='Hidden'/>
+              <ContentPresenter Grid.Column='1' ContentSource='Header' VerticalAlignment='Center' RecognizesAccessKey='False'/>
+              <TextBlock Grid.Column='2' Text='{TemplateBinding InputGestureText}' Margin='8,0,0,0' VerticalAlignment='Center'/>
+              <TextBlock x:Name='arrow' Grid.Column='3' Text='›' HorizontalAlignment='Right' Visibility='Hidden'/>
+            </Grid>
+          </Border>
+          <Popup x:Name='PART_Popup' IsOpen='{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}'
+                 Placement='Right' PlacementTarget='{Binding RelativeSource={RelativeSource TemplatedParent}}'
+                 AllowsTransparency='True' Focusable='False'>
+            <Border Background='%BG%' BorderBrush='%BORDER%' BorderThickness='1' CornerRadius='6' Padding='0,4'>
+              <ScrollViewer VerticalScrollBarVisibility='Auto' HorizontalScrollBarVisibility='Disabled' CanContentScroll='True'>
+                <ItemsPresenter x:Name='ItemsPresenter' KeyboardNavigation.DirectionalNavigation='Cycle'/>
+              </ScrollViewer>
+            </Border>
+          </Popup>
+        </Grid>
         <ControlTemplate.Triggers>
           <Trigger Property='IsHighlighted' Value='True'>
             <Setter TargetName='bd' Property='Background' Value='%HOVER%'/>
           </Trigger>
+          <Trigger Property='IsChecked' Value='True'><Setter TargetName='mark' Property='Visibility' Value='Visible'/></Trigger>
+          <Trigger Property='HasItems' Value='True'><Setter TargetName='arrow' Property='Visibility' Value='Visible'/></Trigger>
+          <Trigger Property='IsEnabled' Value='False'><Setter TargetName='bd' Property='Opacity' Value='0.45'/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate>
     </Setter.Value>

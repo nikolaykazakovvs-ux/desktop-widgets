@@ -910,6 +910,38 @@ namespace LimitsWidget
             Environment.SetEnvironmentVariable("FAKE_CODEX_USAGE", null);
         }
 
+        static void AgyObservationTime()
+        {
+            string fixtures = NewDir("agy-observation");
+            var cfg = new Config();
+            cfg.Order = new List<string> { "antigravity" };
+            cfg.Svc("antigravity").Enabled = true;
+            DateTime received = new DateTime(2026, 11, 28, 12, 0, 0, DateTimeKind.Utc);
+            string group = "\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.75}]}]}";
+            var legacy = "Gemini Models\tfive hour\t75%\t2030-01-02T12:00:00Z";
+            var incomplete = "{\"command\":{" + group + "}}";
+            var confirmed = "{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"usage\"," + group + "}}";
+            foreach (var response in new[] { legacy, incomplete, confirmed })
+            {
+                File.WriteAllText(Path.Combine(fixtures, "antigravity-usage.json"), response);
+                var collector = new Collector(cfg, new State(), fixtures, null, new[] { new AntigravityProvider() }, () => received);
+                var snap = collector.Collect().Single();
+                bool fresh = response == confirmed;
+                Check(snap.Bars.Single().Used == 25, "Antigravity UI keeps reported utilization");
+                Check(snap.ObservationTimeUnknown == !fresh && snap.DataTime == (fresh ? received : (DateTime?)null),
+                    "Antigravity UI distinguishes a confirmed refresh from unknown observation time");
+                var provider = TelemetryPublisher.ProjectProvider(snap);
+                var pool = Json.Arr(provider["pools"]).Single();
+                var window = Json.Arr(Json.Get(pool, "windows")).Single();
+                Check(Json.Str(provider["status"]) == (fresh ? "ok" : "partial")
+                    && Json.Str(Json.Get(window, "status")) == (fresh ? "ok" : "unknown"), "Antigravity wire freshness");
+                Check(Json.Num(Json.Get(window, "used_percent")) == (fresh ? 25 : (double?)null)
+                    && Json.Num(Json.Get(window, "remaining_percent")) == (fresh ? 75 : (double?)null), "Antigravity wire percentages");
+                Check(Json.Time(Json.Get(window, "measured_at")) == (fresh ? received.ToLocalTime() : (DateTime?)null)
+                    && Json.Time(Json.Get(window, "last_attempt_at")) == received.ToLocalTime(), "Antigravity wire times");
+            }
+        }
+
         static void AgyCreditsCache()
         {
             var cache = new AntigravityProvider.CreditsCache();
@@ -1107,8 +1139,6 @@ namespace LimitsWidget
                                         Check(((TextBlock)links[0].Content).Text == "", "external-arrow glyph");
                                     }
                                     Check(!buttons.Any(b => (System.Windows.Automation.AutomationProperties.GetName(b) ?? "").StartsWith("Страница лимитов")), "no separate quota arrow in header");
-                                    var pages = CardView.QuotaPages(UiSnaps());
-                                    Check(pages.Count == 2 && pages.All(pg => pg.Key.StartsWith("Страница лимитов · ") && pg.Value.StartsWith("https://")), "quota pages kept as menu actions");
                                     Check(compact || buttons.Any(b => (System.Windows.Automation.AutomationProperties.GetName(b) ?? "").Contains("статистику Codex")), "activity toggle");
                                     var chips = Logical(view).OfType<Border>().Where(b => (System.Windows.Automation.AutomationProperties.GetName(b) ?? "").StartsWith("Тариф")).ToList();
                                     Check(chips.Count == 4, "subscription badge on all four headers");
@@ -1124,15 +1154,64 @@ namespace LimitsWidget
                                     using (var fs = File.Create(Path.Combine(dir, name))) enc.Save(fs);
                                 }
 
-                    // диалог «Подписки»: строится, поля доступны с клавиатуры, сохраняет только plan/profileUrl
+                    // диалог «Подписки»: доступность полей и переход на страницу квот через рабочую команду
                     string cfgDir = NewDir("dialog");
                     string path = Path.Combine(cfgDir, "config.json");
                     File.WriteAllText(path, "{\"x\":1,\"services\":{\"codex\":{\"enabled\":true,\"plan\":\"Old\"}}}");
-                    var dlg = new SubscriptionsDialog(Config.Load(path), UiSnaps(), Theme.Resolve("light"));
+                    string openedUrl = null;
+                    var dlg = new SubscriptionsDialog(Config.Load(path), UiSnaps(), Theme.Resolve("light"), url => openedUrl = url);
                     var boxes = Logical((DependencyObject)dlg.Content).OfType<TextBox>().ToList();
-                    Check(boxes.Count == 8 && boxes.All(b => b.Focusable && !string.IsNullOrEmpty(System.Windows.Automation.AutomationProperties.GetName(b))), "dialog fields accessible");
+                    Check(boxes.Count == 12 && boxes.All(b => b.Focusable && !string.IsNullOrEmpty(System.Windows.Automation.AutomationProperties.GetName(b))), "dialog fields accessible");
                     var labels = Logical((DependencyObject)dlg.Content).OfType<Label>().Where(l => l.Target != null).ToList();
-                    Check(labels.Count == 8, "labels bound to fields (access keys)");
+                    Check(labels.Count == 12, "labels bound to fields (access keys)");
+                    var openQuota = Logical((DependencyObject)dlg.Content).OfType<Button>()
+                        .Where(b => System.Windows.Automation.AutomationProperties.GetName(b).StartsWith("Страница лимитов · ")).ToList();
+                    Check(openQuota.Count == 4 && openQuota.Count(b => b.IsEnabled) == 2, "links enabled only for known quota pages");
+                    var codexQuota = openQuota.First(b => System.Windows.Automation.AutomationProperties.GetName(b).Contains("Codex"));
+                    codexQuota.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Check(openedUrl == "https://chatgpt.com/codex/settings/usage", "quota action opens configured provider page");
+                    // Сокращённый order и сторонние правки config во время открытого диалога.
+                    ConfigFile.Update(path, root => { root["order"] = new[] { "codex" }; root["anotherSetting"] = 12; });
+                    var enableKimi = Logical((DependencyObject)dlg.Content).OfType<CheckBox>()
+                        .First(b => System.Windows.Automation.AutomationProperties.GetName(b) == "Kimi — собирать лимиты");
+                    enableKimi.IsChecked = true;
+                    Check(dlg.TrySave(Theme.Resolve("light")), "save enabled subscription");
+                    var persisted = Config.Load(path);
+                    Check(persisted.Order.SequenceEqual(new[] { "codex", "kimi" }) && persisted.Svc("kimi").Enabled, "opted-in source added to existing order");
+                    Check(persisted.Svc("codex").Plan == "Old" && Json.Num(Json.Get(Json.Parse(File.ReadAllText(path)), "anotherSetting")) == 12,
+                        "settings untouched by dialog preserved");
+                    int seconds;
+                    Check(WidgetSettingsDialog.TryReadInterval("60", 300, out seconds) && WidgetSettingsDialog.TryReadInterval("86400", 300, out seconds),
+                        "interval boundaries are inclusive");
+                    Check(!WidgetSettingsDialog.TryReadInterval("59", 300, out seconds) && !WidgetSettingsDialog.TryReadInterval("86401", 300, out seconds),
+                        "new interval cannot exceed accepted range");
+                    Check(WidgetSettingsDialog.TryReadInterval("90000", 90000, out seconds) && !WidgetSettingsDialog.TryReadInterval("90001", 90000, out seconds),
+                        "existing legacy interval survives unrelated settings changes");
+                    var tabsStatePath = Path.Combine(cfgDir, "tabs-state.json");
+                    File.WriteAllText(tabsStatePath, "{\"compact\":true,\"future\":44}");
+                    var tabsState = State.Load(tabsStatePath);
+                    Check(tabsState.Layout == "tabs" && tabsState.SelectedProvider == null, "old state defaults to tabs");
+                    tabsState.Layout = "feed"; tabsState.SelectedProvider = "kimi"; tabsState.Save();
+                    var readTabs = State.Load(tabsStatePath);
+                    Check(readTabs.Layout == "feed" && readTabs.SelectedProvider == "kimi" && readTabs.Compact && Json.Num(Json.Get(Json.Parse(File.ReadAllText(tabsStatePath)), "future")) == 44,
+                        "view mode, selection and unknown settings survive restart");
+                    string selected = null;
+                    var tabActions = new CardActions { Layout = "tabs", SelectedProvider = "kimi", ToggleLayout = () => { }, SelectProvider = id => selected = id };
+                    var tabView = CardView.Build(UiSnaps(), Theme.Resolve("light"), DateTime.Now, null, false, tabActions, false, 1.0);
+                    var providerTabs = Logical(tabView).OfType<RadioButton>().ToList();
+                    Check(providerTabs.Count == 4 && providerTabs.Count(r => r.IsChecked == true) == 1 &&
+                        (string)providerTabs.Find(r => r.IsChecked == true).Tag == "kimi", "tabs honour saved provider");
+                    providerTabs.First(r => (string)r.Tag == "codex").IsChecked = true;
+                    var selectedCards = Logical(tabView).OfType<Border>().Where(b => b.Tag is string).ToList();
+                    Check(selected == "codex" && selectedCards.Count == 1 && (string)selectedCards[0].Tag == selected,
+                        "selection replaces a single provider card without refresh");
+                    var work = new Rect(-1600, 0, 1600, 860);
+                    var corner = WidgetWindow.PreviewPosition(new Point(-18, 881), new Size(400, 310), work);
+                    Check(work.Contains(new Rect(corner, new Size(400, 310))) && corner.Y + 310 <= 860, "tray preview fits pointer monitor");
+                    var submenu = new MenuItem { Header = "Тема", Style = MenuStyles.Item(Theme.Resolve("dark")) };
+                    submenu.Items.Add(new MenuItem { Header = "Системная" });
+                    submenu.ApplyTemplate();
+                    Check(submenu.Template.FindName("PART_Popup", submenu) is System.Windows.Controls.Primitives.Popup, "nested WPF menu has a native popup host");
                     Check(Logical((DependencyObject)dlg.Content).OfType<TextBlock>().Any(x => x.Text != null && x.Text.Contains("planType")), "automatic source visible in dialog");
                 }
                 catch (Exception ex) { failure = ex; }
@@ -1600,6 +1679,7 @@ namespace LimitsWidget
                 Section("Codex activity in same app-server", CodexActivity);
                 Section("Codex activity stale fallback through Collector (review P1-2)", CodexActivityCollector);
                 Section("Claude subscriptionType from auth status", ClaudeSubscription);
+                Section("Antigravity observation time", AgyObservationTime);
                 Section("Antigravity credits cache", AgyCreditsCache);
                 Section("config writer and plan priority", ConfigWriterAndPlans);
                 Section("profile/quota links", ProfileLinks);

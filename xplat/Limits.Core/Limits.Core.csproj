@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Общее ядро: модели, разбор ответов провайдера, проекция в контракт quotas-snapshot 1.0.0.
+       Без запуска процессов, путей ОС, файлового ввода-вывода и UI — всё это приходит через интерфейсы из Ports.cs. -->
+  <PropertyGroup>
+    <RootNamespace>DesktopWidgets.Limits.Core</RootNamespace>
+    <AssemblyName>DesktopWidgets.Limits.Core</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="DesktopWidgets.Limits.Tests" />
+    <InternalsVisibleTo Include="DesktopWidgets.Limits.Platform" />
+    <Compile Include="../../windows/limits-widget/src/Credits.cs" Link="Providers/CreditStats.cs" />
+    <Compile Include="../../shared/limits-providers/*.cs" Link="Providers/%(Filename)%(Extension)" />
+    <Compile Include="../../shared/limits-menu/*.cs" Link="Menu/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

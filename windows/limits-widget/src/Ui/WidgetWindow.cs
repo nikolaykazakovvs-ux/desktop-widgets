@@ -10,18 +10,18 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
-using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using DesktopWidgets.Limits.Menu;
 
 namespace LimitsWidget
 {
     // Карточка — обычное окно: не прячется само, сворачивается в трей кнопкой, Esc, значком или горячей клавишей.
     // Скрепка закрепляет её поверх всех окон; значок в трее, горячая клавиша и повторный запуск exe показывают её.
-    sealed class WidgetWindow : Window
+    sealed partial class WidgetWindow : Window
     {
         readonly CliOptions opts;
         readonly Config cfg;
@@ -34,9 +34,11 @@ namespace LimitsWidget
         readonly TrayIcon tray;
         readonly Hotkey hotkey;
         List<ServiceSnapshot> snaps = new List<ServiceSnapshot>();
+        List<ServiceSnapshot> configuredProviders;
+        ProviderTabs previousTabs;
         DateTime? updatedAt, lastStart;
         DateTime deactivatedAt;
-        bool busy;
+        bool busy, refreshAfterSettings;
         IntPtr hwnd, previousForeground;
         Theme theme;
         readonly CardDrag cardDrag;
@@ -57,6 +59,7 @@ namespace LimitsWidget
             try { telemetry = new TelemetryPublisher(opts.TelemetryDir, opts.TelemetryFixture, cfg.RefreshSeconds); }
             catch (Exception ex) { Log.Write("telemetry publisher: " + ex.GetType().Name); }
             collector = new Collector(cfg, state, opts.FixturesDir, telemetry, null, null);
+            configuredProviders = PendingProviders(cfg);
             cardDrag = new CardDrag(OnCardsReordered);
 
             Title = "Лимиты нейросетей";
@@ -89,6 +92,8 @@ namespace LimitsWidget
             Closed += (s, e) =>
             {
                 timer.Stop();
+                hoverTimer.Stop();
+                if (previewWindow != null) previewWindow.Close();
                 networkRetry.Stop();
                 NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
                 NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
@@ -105,7 +110,9 @@ namespace LimitsWidget
 
             tray = new TrayIcon();
             tray.LeftClick += ToggleShown;
-            tray.RightClick += () => OpenMenu(null, true);
+            tray.RightClick += () => { StopTrayPreview(true); OpenMenu(null, true); };
+            tray.PointerMoved += OnTrayPointerMoved;
+            hoverTimer.Tick += (s, e) => CheckTrayHover();
             hotkey = new Hotkey(cfg.Hotkey, ToggleShown);
             if (hotkey.Error != null)
             {
@@ -207,11 +214,29 @@ namespace LimitsWidget
                     {
                         foreach (var r in result) SnapshotBoard.Merge(snaps, r.Clone(), cfg.Order);
                         SnapshotBoard.Retain(snaps, new HashSet<string>(result.Select(r => r.Id)));
+                        configuredProviders = PendingProviders(cfg);
                         updatedAt = DateTime.Now;
                     }
-                    Render();
+                    if (refreshAfterSettings)
+                    {
+                        refreshAfterSettings = false;
+                        Refresh();
+                    }
+                    else Render();
                 }));
             });
+        }
+
+        List<ServiceSnapshot> PendingProviders(Config config)
+        {
+            return config.Order.Select(id => id.ToLowerInvariant()).Distinct().Where(id => collector.Supports(id) && config.Svc(id).Enabled)
+                .Select(id =>
+                {
+                    var svc = config.Svc(id);
+                    var pending = new ServiceSnapshot { Id = id, Title = svc.Title ?? id, Status = SvcStatus.NoData, StatusText = "опрос…" };
+                    PlanResolver.Apply(pending, svc);
+                    return pending;
+                }).ToList();
         }
 
         void Render()
@@ -223,33 +248,74 @@ namespace LimitsWidget
             ApplyLoginOverlay();
             var shown = CardOrder.Apply(snaps, state.CardOrder);
             if (tray != null && shown.Count > 0) tray.Update(shown, DateTime.Now);
-            // скрытая карточка: значок в трее, сбор и телеметрия продолжаются, дерево WPF не строится (IsVisibleChanged перерисует)
-            if (!IsVisible) return;
-            var actions = new CardActions { Refresh = Refresh, Menu = a => OpenMenu(a, false), OpenUrl = OpenUrl, Run = RunAction, TogglePin = ToggleTopmost, Minimize = HideToTray, Pinned = state.Topmost, CycleTheme = CycleTheme, ThemeMode = state.Theme };
-            actions.BeginDrag = (id, card, e) => cardDrag.Attach((StackPanel)card.Parent, card, e);
-            actions.MoveCard = MoveCard;
-            actions.ToggleActivity = OpenActivity;   // state.activityExpanded больше не раскрывает карточку (поле сохраняется как есть)
-            var view = CardView.Build(shown, theme, DateTime.Now, updatedAt, busy, actions, state.Compact, state.Opacity);
-            if (Math.Abs(state.Scale - 1) > 0.01) view.LayoutTransform = new ScaleTransform(state.Scale, state.Scale);
-            Content = view;
+            if (IsVisible) { Content = BuildView(shown, false); renders++; }
+            if (previewWindow != null && previewWindow.IsVisible) previewScroll.Content = BuildView(shown, true);
             UpdateActivityPopup();
-            renders++;
+        }
+
+        FrameworkElement BuildView(IList<ServiceSnapshot> shown, bool preview)
+        {
+            var actions = new CardActions
+            {
+                Refresh = Refresh, Menu = a => OpenMenu(a, false), OpenUrl = OpenUrl, Run = RunAction,
+                Minimize = preview ? (Action)(() => StopTrayPreview(true)) : HideToTray,
+                CycleTheme = CycleTheme, ThemeMode = state.Theme,
+                Layout = preview ? previewLayout : state.Layout, SelectedProvider = preview ? previewSelected : state.SelectedProvider
+            };
+            actions.ToggleLayout = preview ? (Action)(() =>
+            {
+                previewLayout = previewLayout == WidgetLayout.Tabs ? WidgetLayout.Feed : WidgetLayout.Tabs;
+                Render();
+            }) : ToggleLayout;
+            actions.SelectProvider = id =>
+            {
+                if (preview) previewSelected = id;
+                else { state.SelectedProvider = id; state.Save(); }
+                if (id != "codex" && activityPopup != null && activityPopup.Owner == (preview ? previewWindow : this))
+                    activityPopup.Close();
+            };
+            if (!preview)
+            {
+                actions.TogglePin = ToggleTopmost;
+                actions.Pinned = state.Topmost;
+                actions.BeginDrag = (id, card, e) => cardDrag.Attach((StackPanel)card.Parent, card, e);
+                actions.MoveCard = MoveCard;
+            }
+            actions.ToggleActivity = () => OpenActivity(preview ? previewWindow : this);
+            if (actions.Layout == WidgetLayout.Tabs)
+            {
+                var pending = configuredProviders.Select(p => snaps.FirstOrDefault(s => s.Id == p.Id) ?? p).ToList();
+                shown = CardOrder.Apply(pending, state.CardOrder);
+            }
+            var view = CardView.Build(shown, theme ?? Theme.Resolve(state.Theme), DateTime.Now, updatedAt, busy, actions, state.Compact, state.Opacity);
+            if (Math.Abs(state.Scale - 1) > 0.01) view.LayoutTransform = new ScaleTransform(state.Scale, state.Scale);
+            if (actions.TabStrip != null) actions.TabStrip.Restore(preview ? previewTabs : previousTabs);
+            if (preview) previewTabs = actions.TabStrip; else previousTabs = actions.TabStrip;
+            return view;
+        }
+
+        void ToggleLayout()
+        {
+            state.Layout = state.Layout == WidgetLayout.Tabs ? WidgetLayout.Feed : WidgetLayout.Tabs;
+            state.Save();
+            Render();
         }
 
         int renders;
         ActivityPopup activityPopup;
 
         // Подробная статистика Codex — отдельное небольшое окно-владелец, главная карточка не растёт.
-        void OpenActivity()
+        void OpenActivity(Window owner)
         {
             var codex = snaps.Find(s => s.Id == "codex");
             if (codex == null || codex.Activity == null) return;
-            if (activityPopup != null) { activityPopup.Activate(); return; }
+            if (activityPopup != null && activityPopup.Owner == owner) { activityPopup.Activate(); return; }
+            if (activityPopup != null) activityPopup.Close();
             var t = theme ?? Theme.Resolve(state.Theme);
-            activityPopup = new ActivityPopup(this, t, state.Scale);
+            activityPopup = new ActivityPopup(owner, t, state.Scale);
             activityPopup.Closed += (s, e) => activityPopup = null;
             activityPopup.Update(codex.Activity, t, DateTime.Now);
-            activityPopup.ShowNear(this);
+            activityPopup.ShowNear(owner);
         }
 
         // Обновление данных: открытое окно статистики получает свежий снимок (или закрывается, если статистики больше нет).
@@ -556,7 +622,7 @@ namespace LimitsWidget
                 Native.SetForegroundWindow(previousForeground);
             previousForeground = IntPtr.Zero;
             SavePosition();
-            if (activityPopup != null) activityPopup.Close();
+            if (activityPopup != null && activityPopup.Owner == this) activityPopup.Close();
             Hide();
             state.Hidden = true;
             state.Save();
@@ -641,55 +707,14 @@ namespace LimitsWidget
             var item = MenuStyles.Item(t);
             var sep = MenuStyles.Separator(t);
 
-            if (fromTray)
+            bool shownAtOpen = IsShownNow();
+            AddMenuItems(m, WidgetMenu.Build(fromTray, shownAtOpen, true), item, sep, shownAtOpen);
+            var owner = anchor == null ? null : Window.GetWindow(anchor);
+            if (owner != null && owner.IsVisible)
             {
-                bool up = IsShownNow();
-                string key = hotkey != null && hotkey.Text != null ? "  (" + hotkey.Text + ")" : "";
-                Add(m, item, null, up ? "Свернуть в трей" : "Показать" + key, () => { if (up) HideToTray(); else Raise(); });
-                m.Items.Add(new Separator { Style = sep });
-            }
-            Add(m, item, null, "Обновить сейчас", Refresh);
-            m.Items.Add(new Separator { Style = sep });
-            Add(m, item, state.Topmost, "Всегда поверх окон", ToggleTopmost);
-            Add(m, item, state.Locked, "Зафиксировать положение", () => { state.Locked = !state.Locked; state.Save(); });
-            Add(m, item, state.Compact, "Компактный вид (сбросы — в подсказке)", () => { state.Compact = !state.Compact; state.Save(); Render(); });
-            if (state.CardOrder.Count > 0)
-                Add(m, item, null, "Сбросить порядок карточек", () => { state.CardOrder = new List<string>(); state.Save(); Render(); });
-            Add(m, item, null, "Тема: " + ThemeName(state.Theme), CycleTheme);
-            Add(m, item, null, "Подписки…", OpenSubscriptions);
-            var pages = CardView.QuotaPages(CardOrder.Apply(snaps, state.CardOrder));
-            if (pages.Count > 0)
-            {
-                m.Items.Add(new Separator { Style = sep });
-                foreach (var pg in pages)
-                {
-                    string url = pg.Value;
-                    Add(m, item, null, pg.Key, () => OpenUrl(url));
-                }
-            }
-            m.Resources["LW.Hover"] = t.Hover;   // подсветка кнопок − / +
-            AddStepper(m, item, t, "Непрозрачность фона", () => Pct(state.Opacity), step =>
-            {
-                state.Opacity = Clamp(state.Opacity + step * 0.05, State.OpacityMin, 1.0);
-                state.Save();
-                Render();
-            });
-            AddStepper(m, item, t, "Размер", () => Pct(state.Scale), step =>
-            {
-                state.Scale = Clamp(state.Scale + step * 0.05, State.ScaleMin, State.ScaleMax);
-                state.Save();
-                Render();
-            });
-            m.Items.Add(new Separator { Style = sep });
-            Add(m, item, Autostart.IsEnabled(), "Запускать вместе с Windows", ToggleAutostart);
-            Add(m, item, null, "Открыть config.json", OpenConfig);
-            Add(m, item, null, "Открыть папку виджета", () => Shell(Program.BaseDir));
-            m.Items.Add(new Separator { Style = sep });
-            Add(m, item, null, "Выход", Close);
-
-            if (anchor != null && IsVisible)
-            {
-                m.PlacementTarget = anchor;
+                // Render заменяет кнопку, пока открыто меню. Привязка к её координатам на постоянном окне переживает обновление.
+                m.PlacementTarget = owner;
+                m.PlacementRectangle = anchor.TransformToAncestor(owner).TransformBounds(new Rect(anchor.RenderSize));
                 m.Placement = PlacementMode.Bottom;
             }
             else
@@ -705,53 +730,102 @@ namespace LimitsWidget
                         if (src != null) Native.SetForegroundWindow(src.Handle);
                     };
             }
+            previewMenuOpen = true;
+            m.Closed += (s, e) => previewMenuOpen = false;
             m.IsOpen = true;
         }
 
-        static void Add(ContextMenu m, Style style, bool? check, string text, Action action)
+        void AddMenuItems(ItemsControl parent, WidgetMenuEntry[] entries, Style itemStyle, Style separatorStyle, bool shownAtOpen)
         {
-            var g = new Grid();
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            if (check == true) g.Children.Add(new TextBlock { Text = "✓", FontWeight = FontWeights.SemiBold });
-            var label = new TextBlock { Text = text };
-            Grid.SetColumn(label, 1);
-            g.Children.Add(label);
-            var mi = new MenuItem { Header = g, Style = style };
-            mi.Click += (s, e) => action();
-            m.Items.Add(mi);
+            foreach (var entry in entries)
+            {
+                if (entry.Command == WidgetCommand.Separator)
+                {
+                    parent.Items.Add(new Separator { Style = separatorStyle });
+                    continue;
+                }
+                var mi = new MenuItem { Style = itemStyle, Tag = entry };
+                UpdateMenuItem(mi, entry);
+                if (entry.Children.Length > 0)
+                    AddMenuItems(mi, entry.Children, itemStyle, separatorStyle, shownAtOpen);
+                else
+                {
+                    var command = entry.Command;
+                    mi.StaysOpenOnClick = command == WidgetCommand.OpacityLess || command == WidgetCommand.OpacityMore
+                        || command == WidgetCommand.ScaleLess || command == WidgetCommand.ScaleMore;
+                    mi.Click += (sender, e) =>
+                    {
+                        e.Handled = true;
+                        ExecuteMenuCommand(command, shownAtOpen);
+                        if (!mi.StaysOpenOnClick) return;
+                        var group = (MenuItem)parent;
+                        UpdateMenuItem(group, (WidgetMenuEntry)group.Tag);
+                        foreach (MenuItem step in group.Items) UpdateMenuItem(step, (WidgetMenuEntry)step.Tag);
+                    };
+                }
+                parent.Items.Add(mi);
+            }
         }
 
-        // Строка меню «Название   [−] 80 % [+]»: кнопки меняют значение шагом 5 %, меню при этом не закрывается.
-        static void AddStepper(ContextMenu m, Style style, Theme t, string text, Func<string> value, Action<int> change)
+        void UpdateMenuItem(MenuItem item, WidgetMenuEntry entry)
         {
-            var g = new Grid { MinWidth = 250 };
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            string label = entry.Label;
+            bool? check = null;
+            bool enabled = true;
+            switch (entry.Command)
+            {
+                case WidgetCommand.ShowHide:
+                    if (hotkey != null && hotkey.Error == null) item.InputGestureText = hotkey.Text ?? "";
+                    break;
+                case WidgetCommand.Refresh: enabled = !busy; break;
+                case WidgetCommand.AlwaysOnTop: check = state.Topmost; break;
+                case WidgetCommand.LockPosition: check = state.Locked; break;
+                case WidgetCommand.Compact: check = state.Compact; break;
+                case WidgetCommand.ThemeSystem: check = state.Theme == "auto"; break;
+                case WidgetCommand.ThemeLight: check = state.Theme == "light"; break;
+                case WidgetCommand.ThemeDark: check = state.Theme == "dark"; break;
+                case WidgetCommand.Opacity: label += " · " + Pct(state.Opacity); break;
+                case WidgetCommand.OpacityLess: enabled = state.Opacity > State.OpacityMin; break;
+                case WidgetCommand.OpacityMore: enabled = state.Opacity < 1; break;
+                case WidgetCommand.Scale: label += " · " + Pct(state.Scale); break;
+                case WidgetCommand.ScaleLess: enabled = state.Scale > State.ScaleMin; break;
+                case WidgetCommand.ScaleMore: enabled = state.Scale < State.ScaleMax; break;
+                case WidgetCommand.ResetOrder: enabled = state.CardOrder.Count > 0; break;
+                case WidgetCommand.LaunchAtLogin: check = Autostart.IsEnabled(); break;
+            }
+            item.Header = label;
+            item.IsEnabled = enabled;
+            item.IsCheckable = check.HasValue;
+            item.IsChecked = check.GetValueOrDefault();
+        }
 
-            var label = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
-            Grid.SetColumn(label, 1);
-            g.Children.Add(label);
-
-            var shown = new TextBlock { Text = value(), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            Typography.SetNumeralAlignment(shown, FontNumeralAlignment.Tabular);
-            Grid.SetColumn(shown, 3);
-            g.Children.Add(shown);
-
-            var minus = CardView.IconButton("", "Меньше", t, 24, 11);
-            minus.Click += (s, e) => { change(-1); shown.Text = value(); };
-            Grid.SetColumn(minus, 2);
-            g.Children.Add(minus);
-
-            var plus = CardView.IconButton("", "Больше", t, 24, 11);
-            plus.Click += (s, e) => { change(+1); shown.Text = value(); };
-            Grid.SetColumn(plus, 4);
-            g.Children.Add(plus);
-
-            m.Items.Add(new MenuItem { Header = g, Style = style, StaysOpenOnClick = true });
+        void ExecuteMenuCommand(WidgetCommand command, bool shownAtOpen)
+        {
+            switch (command)
+            {
+                case WidgetCommand.ShowHide: if (shownAtOpen) HideToTray(); else Raise(); return;
+                case WidgetCommand.Refresh: Refresh(); return;
+                case WidgetCommand.AlwaysOnTop: ToggleTopmost(); return;
+                case WidgetCommand.LockPosition: state.Locked = !state.Locked; break;
+                case WidgetCommand.Compact: state.Compact = !state.Compact; break;
+                case WidgetCommand.ThemeSystem: state.Theme = "auto"; break;
+                case WidgetCommand.ThemeLight: state.Theme = "light"; break;
+                case WidgetCommand.ThemeDark: state.Theme = "dark"; break;
+                case WidgetCommand.OpacityLess: state.Opacity = Clamp(state.Opacity - .05, State.OpacityMin, 1); break;
+                case WidgetCommand.OpacityMore: state.Opacity = Clamp(state.Opacity + .05, State.OpacityMin, 1); break;
+                case WidgetCommand.ScaleLess: state.Scale = Clamp(state.Scale - .05, State.ScaleMin, State.ScaleMax); break;
+                case WidgetCommand.ScaleMore: state.Scale = Clamp(state.Scale + .05, State.ScaleMin, State.ScaleMax); break;
+                case WidgetCommand.ResetOrder: state.CardOrder = new List<string>(); break;
+                case WidgetCommand.Subscriptions: OpenSubscriptions(); return;
+                case WidgetCommand.Settings: OpenSettings(); return;
+                case WidgetCommand.OpenConfig: OpenConfig(); return;
+                case WidgetCommand.OpenFolder: Shell(Program.BaseDir); return;
+                case WidgetCommand.LaunchAtLogin: ToggleAutostart(); return;
+                case WidgetCommand.Quit: Close(); return;
+                default: throw new ArgumentOutOfRangeException("command");
+            }
+            state.Save();
+            Render();
         }
 
         static double Clamp(double v, double min, double max)
@@ -763,11 +837,6 @@ namespace LimitsWidget
         static string Pct(double v)
         {
             return Math.Round(v * 100) + Fmt.Nbsp + "%";
-        }
-
-        static string ThemeName(string mode)
-        {
-            return mode == "dark" ? "тёмная" : mode == "light" ? "светлая" : "как в Windows";
         }
 
         void ToggleTopmost()
@@ -799,16 +868,33 @@ namespace LimitsWidget
             }
         }
 
-        // Нативный диалог «Подписки…»: пишет только plan/profileUrl в config.json; карточки сразу показывают новое имя.
+        void OpenSettings()
+        {
+            var dlg = new WidgetSettingsDialog(Config.Load(cfg.FilePath), state, theme ?? Theme.Resolve(state.Theme));
+            if (previewWindow != null && previewWindow.IsVisible && (previewWindow.IsActive || !IsVisible)) dlg.Owner = previewWindow;
+            else if (IsVisible) dlg.Owner = this;
+            if (dlg.ShowDialog() != true) return;
+            if (dlg.IntervalChanged) RefreshConfiguration();
+            else Render();
+        }
+
+        // Сборщик перечитает настройки перед новым опросом. Уже запущенный опрос работает со своей конфигурацией.
+        void RefreshConfiguration()
+        {
+            if (busy) refreshAfterSettings = true;
+            else Refresh();
+        }
+
         void OpenSubscriptions()
         {
-            var t = theme ?? Theme.Resolve(state.Theme);
-            var dlg = new SubscriptionsDialog(Config.Load(cfg.FilePath), snaps, t);
-            if (IsVisible) dlg.Owner = this;
+            var dlg = new SubscriptionsDialog(Config.Load(cfg.FilePath), snaps, theme ?? Theme.Resolve(state.Theme), OpenUrl);
+            if (previewWindow != null && previewWindow.IsVisible && (previewWindow.IsActive || !IsVisible)) dlg.Owner = previewWindow;
+            else if (IsVisible) dlg.Owner = this;
             if (dlg.ShowDialog() != true) return;
-            var fresh = Config.Load(cfg.FilePath);   // отдельный экземпляр: общий cfg перечитает сборщик при следующем опросе
+            var fresh = Config.Load(cfg.FilePath);
             foreach (var s in snaps) PlanResolver.Apply(s, fresh.Svc(s.Id));
             Render();
+            RefreshConfiguration();
         }
 
         void OpenConfig()
