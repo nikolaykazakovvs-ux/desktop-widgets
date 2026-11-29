@@ -16,6 +16,35 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 WINDOWS = os.name == "nt"
 
 
+def enter_windows_test_job():
+    """Keep the entire fixture in an ordinary job that forbids breakaway, including on hosted runners."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess()):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.CloseHandle(job)  # No KILL_ON_JOB_CLOSE. Membership lasts until the last process exits.
+    try:
+        subprocess.run([sys.executable, "-c", "pass"], creationflags=subprocess.CREATE_BREAKAWAY_FROM_JOB, check=True)
+    except PermissionError as error:
+        if error.winerror != 5:
+            raise
+    else:
+        raise AssertionError("The fixture job unexpectedly allowed breakaway")
+    print("Windows fixture: real Job Object, breakaway denied (5)", flush=True)
+
+
 def package(archive, rid, number):
     env = dict(os.environ, CustomAfterMicrosoftCommonTargets=str(Path(__file__).with_name("faults.targets").resolve()))
     if WINDOWS:
@@ -208,6 +237,7 @@ def cycle(root, n, next_zip, current, following, case):
             if result.returncode and not (stage.exists() and any(stage.iterdir())):
                 raise AssertionError(log.read_text(encoding="utf-8") if log.exists() else result)
             deadline = time.monotonic() + 170
+            # Leave the macOS owner unreaped until commit: a launcher may delay waitpid after GUI exit.
             while time.monotonic() < deadline:
                 text = log.read_text(encoding="utf-8-sig") if log.exists() else ""
                 match = re.search(r"(?:Установлена версия [^\n]+|Запущена прежняя версия[^\n]*?) PID=(\d+)", text)
@@ -271,6 +301,7 @@ if __name__ == "__main__":
         package(next_zip, args.rid, following)
     cases = ["checksum", "probe", "rollback", "success", "slow"]
     if WINDOWS:
+        enter_windows_test_job()
         cases += ["recover", "recover-retry", "confirmed", "recover-failed"]
     for case in cases:
         cycle(root / case, args.archive.resolve(), next_zip.resolve(), current, following, case)

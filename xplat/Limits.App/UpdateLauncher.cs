@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using DesktopWidgets.Limits.Platform;
 
 namespace DesktopWidgets.Limits.App;
 
@@ -60,17 +61,19 @@ internal static class UpdateLauncher
     {
         string exe = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
         string script = Path.Combine(stage, "apply-update.ps1");
-        var command = new StringBuilder($"\"{exe}\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{script}\"");
-        if (recover) command.Append(" -Recover");
+        string command = $"\"{exe}\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{script}\"" + (recover ? " -Recover" : "");
         var startup = new Startup { Size = Marshal.SizeOf<Startup>() };
         const uint breakawayFromJob = 0x01000000, noWindow = 0x08000000;
-        if (!CreateProcessW(exe, command, IntPtr.Zero, IntPtr.Zero, false, breakawayFromJob | noWindow,
-            IntPtr.Zero, Path.GetTempPath(), ref startup, out var child))
+        bool Launch(uint flags, out Child child) => CreateProcessW(exe, new StringBuilder(command), IntPtr.Zero,
+            IntPtr.Zero, false, flags | noWindow, IntPtr.Zero, Path.GetTempPath(), ref startup, out child);
+        if (!Launch(breakawayFromJob, out var child))
         {
             var error = new Win32Exception(Marshal.GetLastWin32Error());
-            if (error.NativeErrorCode == 5)
+            if (error.NativeErrorCode != 5) throw error;
+            // An ordinary child remains in the job. An unlimited job does not kill it when the widget exits.
+            if (!WindowsProcessJob.CurrentJobHasNoLimits())
                 throw new IOException("Windows запретила запуск отдельного помощника обновления. Если виджет запущен из ограниченной среды (Job Object), откройте его из Проводника и повторите установку.", error);
-            throw error;
+            if (!Launch(0, out child)) throw new Win32Exception(Marshal.GetLastWin32Error());
         }
         CloseHandle(child.Thread);
         CloseHandle(child.Process);
