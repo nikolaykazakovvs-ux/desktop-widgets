@@ -8,59 +8,62 @@ const ctl = new Int32Array(workerData.sab, 0, 4); // [0] state: 0 waiting, 1 ans
 const data = new Uint8Array(workerData.sab, 16);
 
 const script = [
+  "$PSModuleAutoLoadingPreference='None'",
+  "$ProgressPreference='SilentlyContinue'",
   "$ErrorActionPreference='Stop'",
   '$o=[Console]::Out',
   '$u=[Security.Principal.WindowsIdentity]::GetCurrent().User',
   '$uSid=$u.Value',
+  "$sAll=[Security.AccessControl.AccessControlSections]'Owner,Group,Access'",
+  "$sAcc=[Security.AccessControl.AccessControlSections]'Access'",
+  "$sOg=[Security.AccessControl.AccessControlSections]'Owner,Group'",
   'while(($l=[Console]::In.ReadLine()) -ne $null){',
   '  try{',
   "    if($l.StartsWith('COPY ')){",
   "      $sp=$l.Split(' ')",
   '      $src=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($sp[1]))',
   '      $dst=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($sp[2]))',
-  "      $srcSd=(Get-Item -LiteralPath $src -Force).GetAccessControl('Owner,Group,Access')",
-  '      $dstItem=Get-Item -LiteralPath $dst -Force',
-  '      $sd=New-Object Security.AccessControl.FileSecurity',
-  "      $sd.SetSecurityDescriptorSddlForm($srcSd.GetSecurityDescriptorSddlForm('Access'),'Access')",
-  '      $dstItem.SetAccessControl($sd)',
-  "      $srcOg=$srcSd.GetSecurityDescriptorSddlForm('Owner,Group')",
-  "      $dstOg=$dstItem.GetAccessControl('Owner,Group').GetSecurityDescriptorSddlForm('Owner,Group')",
+  '      $srcSd=[IO.File]::GetAccessControl($src,$sAll)',
+  '      $sd=[Security.AccessControl.FileSecurity]::new()',
+  '      $sd.SetSecurityDescriptorSddlForm($srcSd.GetSecurityDescriptorSddlForm($sAcc),$sAcc)',
+  '      [IO.File]::SetAccessControl($dst,$sd)',
+  '      $srcOg=$srcSd.GetSecurityDescriptorSddlForm($sOg)',
+  '      $dstOg=[IO.File]::GetAccessControl($dst,$sOg).GetSecurityDescriptorSddlForm($sOg)',
   '      if($srcOg -ne $dstOg){',
   '        try{',
-  '          $og=New-Object Security.AccessControl.FileSecurity',
-  "          $og.SetSecurityDescriptorSddlForm($srcOg,'Owner,Group')",
-  '          $dstItem.SetAccessControl($og)',
+  '          $og=[Security.AccessControl.FileSecurity]::new()',
+  '          $og.SetSecurityDescriptorSddlForm($srcOg,$sOg)',
+  '          [IO.File]::SetAccessControl($dst,$og)',
   '        }catch{}',
   '      }',
   "      $o.WriteLine('OK 1')",
   "    }elseif($l.StartsWith('PRIVDIR ')){",
   '      $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($l.Substring(8)))',
-  '      $item=Get-Item -LiteralPath $p -Force',
-  '      $sd=New-Object Security.AccessControl.DirectorySecurity',
-  '      $sd.SetSecurityDescriptorSddlForm("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;$uSid)",\'Access\')',
-  '      $item.SetAccessControl($sd)',
+  '      $sd=[Security.AccessControl.DirectorySecurity]::new()',
+  '      $sd.SetSecurityDescriptorSddlForm("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;$uSid)",$sAcc)',
+  '      [IO.Directory]::SetAccessControl($p,$sd)',
   '      try{',
-  '        $og=New-Object Security.AccessControl.DirectorySecurity',
+  '        $og=[Security.AccessControl.DirectorySecurity]::new()',
   '        $og.SetOwner($u)',
-  '        $item.SetAccessControl($og)',
+  '        [IO.Directory]::SetAccessControl($p,$og)',
   '      }catch{}',
   "      $o.WriteLine('OK 1')",
   "    }elseif($l.StartsWith('PRIVFILE ')){",
   '      $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($l.Substring(9)))',
-  '      $item=Get-Item -LiteralPath $p -Force',
-  '      $sd=New-Object Security.AccessControl.FileSecurity',
-  '      $sd.SetSecurityDescriptorSddlForm("D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;$uSid)",\'Access\')',
-  '      $item.SetAccessControl($sd)',
+  '      $sd=[Security.AccessControl.FileSecurity]::new()',
+  '      $sd.SetSecurityDescriptorSddlForm("D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;$uSid)",$sAcc)',
+  '      [IO.File]::SetAccessControl($p,$sd)',
   '      try{',
-  '        $og=New-Object Security.AccessControl.FileSecurity',
+  '        $og=[Security.AccessControl.FileSecurity]::new()',
   '        $og.SetOwner($u)',
-  '        $item.SetAccessControl($og)',
+  '        [IO.File]::SetAccessControl($p,$og)',
   '      }catch{}',
   "      $o.WriteLine('OK 1')",
   '    }else{',
   '      $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($l))',
-  '      $i=Get-Item -LiteralPath $p -Force',
-  "      $o.WriteLine('OK '+$i.GetAccessControl('Owner,Group,Access').GetSecurityDescriptorSddlForm('Owner,Group,Access'))",
+  '      $isDir=([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::Directory) -ne 0',
+  '      $sd=if($isDir){[IO.Directory]::GetAccessControl($p,$sAll)}else{[IO.File]::GetAccessControl($p,$sAll)}',
+  "      $o.WriteLine('OK '+$sd.GetSecurityDescriptorSddlForm($sAll))",
   '    }',
   "  }catch{ $o.WriteLine('ERR') }",
   '  $o.Flush()',
@@ -81,9 +84,18 @@ function finish(state, text = '') {
   Atomics.notify(ctl, 0);
 }
 
+function killChild() {
+  const c = child;
+  child = null;
+  if (c) {
+    try { c.stdin?.end(); } catch {}
+    try { c.kill(); } catch {}
+  }
+}
+
 function ensureChild() {
   if (child) return child;
-  const started = spawn(workerData.psExe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+  const started = spawn(workerData.psExe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
     env: workerData.env, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
   });
   buffer = '';
@@ -104,7 +116,14 @@ function ensureChild() {
   return started;
 }
 
+process.on('uncaughtException', () => { try { finish(2); } catch {} });
+parentPort.on('close', killChild);
+
 parentPort.on('message', message => {
+  if (message && message.op === 'close') {
+    killChild();
+    return;
+  }
   try {
     const target = ensureChild();
     waiting = true;

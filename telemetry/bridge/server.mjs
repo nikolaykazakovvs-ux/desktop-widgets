@@ -8,9 +8,11 @@ import { performance } from 'node:perf_hooks';
 import { outputStandardSchema } from './core.mjs';
 import { diagnosticsStandardSchema } from './diagnostics.mjs';
 import { parseArgs, createSource, ownMetrics } from './options.mjs';
+import { closeSddlHelper } from './sddl-helper.mjs';
 
 export const toolName = 'get_telemetry_and_quotas';
 export const diagnosticsToolName = 'get_read_diagnostics';
+process.once('exit', () => closeSddlHelper());
 try {
   const options = parseArgs(process.argv.slice(2), { server: true });
   const source = createSource(options); // fail closed at startup; never falls back fixture -> live

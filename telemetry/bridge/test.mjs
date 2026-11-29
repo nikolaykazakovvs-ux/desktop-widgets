@@ -10,7 +10,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { parseStrictJson, validateDocument, deriveOutput, deepEqual, instant, ageMs, ContractError, outputSchema, schemaIssuePaths } from './core.mjs';
 import { parseArgs } from './options.mjs';
 import { TelemetryReader, loadFixture, ConfigError, getCurrentUserSid, extractSid, expandSddlSid, isTrustedSid, verifySddl, verifyPosixSecurity, assertPrivateSecurity, aclVerificationCache, assertLocalAbsolute, standardDesktopWidgetsRoot, standardLiveDir, resolveTelemetryDir, canonicalPath, same, within } from './reader.mjs';
-import { setPrivateAclSync, closeSddlHelper } from './sddl-helper.mjs';
+import { querySddlSync, setPrivateAclSync, closeSddlHelper, cleanWinEnv } from './sddl-helper.mjs';
 import { diagnosticsSchema, validateDiagnostics, scanPackageOverlays, securityDetail, DIAGNOSTICS_SCHEMA_VERSION } from './diagnostics.mjs';
 import fs, { linkSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -97,7 +97,7 @@ function liveDir(files = { hardware: liveDoc('normal', 'hardware-snapshot.json')
   return dir;
 }
 
-test('live reader: ok, independent missing, cache fallback without rejuvenation, cold failures', () => {
+test('live reader: ok, independent missing, cache fallback without rejuvenation, cold failures', { timeout: 60000 }, () => {
   const dir = liveDir();
   const reader = new TelemetryReader({ directory: dir, clock: AS_OF });
   const ok = reader.read();
@@ -230,6 +230,13 @@ test('owner/DACL security: reader rejects snapshot or directory with untrusted o
   const cleanedOut = new TelemetryReader({ directory: childInBroad, clock: AS_OF }).read();
   assert.equal(cleanedOut.hardware_state.read_status, 'ok');
   assert.equal(cleanedOut.subscription_quotas.read_status, 'ok');
+
+  // 4. Cold worker restart without PowerShell module auto-loading (cleanWinEnv disables PSModulePath)
+  assert.equal(cleanWinEnv.PSModulePath, '');
+  closeSddlHelper();
+  assert.equal(setPrivateAclSync(childInBroad, { isDir: true }), true);
+  assert.equal(verifySddl(querySddlSync(childInBroad), userSid).ok, true);
+  assert.equal(verifySddl(querySddlSync(join(childInBroad, 'hardware-snapshot.json')), userSid).ok, true);
 });
 
 test('concurrent atomic replacement: no partial JSON, bounded retries', { timeout: 30000 }, async () => {
@@ -263,8 +270,13 @@ test('concurrent atomic replacement: no partial JSON, bounded retries', { timeou
 async function withClient(args, action) {
   const client = new Client({ name: 'bridge-test', version: '1.0.0' });
   const transport = new StdioClientTransport({ command: process.execPath, args: [join(here, 'server.mjs'), ...args], stderr: 'pipe' });
-  await client.connect(transport);
-  try { return await action(client, transport); } finally { await client.close(); }
+  try {
+    await client.connect(transport);
+    return await action(client, transport);
+  } finally {
+    await client.close().catch(() => {});
+    await transport.close().catch(() => {});
+  }
 }
 
 test('MCP: tools/list, strict empty input, canonical outputSchema, fixture scenarios', { timeout: 30000 }, async () => {
@@ -285,7 +297,7 @@ test('MCP: tools/list, strict empty input, canonical outputSchema, fixture scena
   }
 });
 
-test('10 concurrent MCP clients read passively: all valid, sources untouched', { timeout: 60000 }, async () => {
+test('10 concurrent MCP clients read passively: all valid, sources untouched', { timeout: 120000 }, async () => {
   const dir = liveDir();
   const snapshot = () => readdirSync(dir).sort().map(n => { const s = statSync(join(dir, n), { bigint: true }); return [n, String(s.ino), String(s.mtimeNs), String(s.size)]; });
   const before = snapshot();

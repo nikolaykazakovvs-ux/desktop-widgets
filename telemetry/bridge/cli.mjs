@@ -3,6 +3,7 @@
 // `widgets-bridge diagnose [--json] [...]` prints the read diagnostics document (read-diagnostics 1.1.0) instead.
 import { performance } from 'node:perf_hooks';
 import { parseArgs, createSource, ownMetrics } from './options.mjs';
+import { closeSddlHelper } from './sddl-helper.mjs';
 
 const started = performance.now();
 let output;
@@ -18,4 +19,6 @@ try {
     : (typeof error?.diag?.detail === 'string' ? error.diag.detail : 'bridge_startup_failed');
   process.stderr.write(`${code}\n`);
   process.exitCode = 2;
+} finally {
+  closeSddlHelper();
 }
