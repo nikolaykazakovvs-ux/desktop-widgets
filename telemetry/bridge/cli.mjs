@@ -1,6 +1,6 @@
 // CLI: one bridge-output JSON on stdout (exit 0) or a fixed error code on stderr (exit 2).
 // `widgets-bridge facts [--json] [...]` is the stable agent entry point: the same output as the bare call.
-// `widgets-bridge diagnose [--json] [...]` prints the read diagnostics document (read-diagnostics 1.0.0) instead.
+// `widgets-bridge diagnose [--json] [...]` prints the read diagnostics document (read-diagnostics 1.1.0) instead.
 import { performance } from 'node:perf_hooks';
 import { parseArgs, createSource, ownMetrics } from './options.mjs';
 

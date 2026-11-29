@@ -39,7 +39,7 @@ try {
       }
     });
     server.registerTool(diagnosticsToolName, {
-      description: 'Read-only diagnostics of the Desktop Widgets telemetry snapshot reads (read-diagnostics 1.0.0): the exact cause of each source read (for example invalid_json, invalid_utf8, all_nul_bytes, schema violation paths, OS error code, owner/DACL verdict) without file contents, and copies of the snapshots in MSIX package overlays (%LOCALAPPDATA%/Packages/<package>/LocalCache/Local/DesktopWidgets) that a packaged client reads instead of the real files. Call it when get_telemetry_and_quotas reports a read_status other than ok.',
+      description: 'Read-only diagnostics of the Desktop Widgets telemetry snapshot reads (read-diagnostics 1.1.0): the exact cause of each source read (for example invalid_json, invalid_utf8, all_nul_bytes, schema violation paths, OS error code, owner/DACL/POSIX mode verdict) without file contents, and copies of the snapshots in MSIX package overlays (%LOCALAPPDATA%/Packages/<package>/LocalCache/Local/DesktopWidgets) that a packaged client reads instead of the real files. Call it when get_telemetry_and_quotas reports a read_status other than ok.',
       inputSchema: z.strictObject({}),
       outputSchema: diagnosticsStandardSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
