@@ -299,7 +299,12 @@ public class RuntimeRecoveryTests
             {
                 Assert.True(SpinWait.SpinUntil(() => File.Exists(Path.Combine(dir, "waiting")), 6000));
                 first.Dispose();
-                Assert.True(SpinWait.SpinUntil(() => File.ReadAllText(target) == "{\"classic\":true}", 6000));
+                // The classic writer replaces the snapshot atomically; a read that races the replacement is "not yet", not a failure.
+                Assert.True(SpinWait.SpinUntil(() =>
+                {
+                    try { return File.ReadAllText(target) == "{\"classic\":true}"; }
+                    catch (IOException) { return false; }
+                }, 6000));
                 AssertLocks();
                 File.WriteAllText(Path.Combine(dir, "done"), "");
                 Assert.True(classic.WaitForExit(5000));
