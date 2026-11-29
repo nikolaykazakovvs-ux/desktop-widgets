@@ -19,12 +19,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $installer = Join-Path $PSScriptRoot 'installer.mjs'
-if (-not (Test-Path -LiteralPath $installer) -and $SourceRoot) {
-    $installer = Join-Path $SourceRoot 'telemetry\packaging\installer.mjs'
-}
 if (-not (Test-Path -LiteralPath $installer)) { throw "installer.mjs not found: $installer" }
 
-$nodeArgs = @($installer, 'install', '--install-root', $InstallRoot, '--packaging-dir', $PSScriptRoot)
+$nodeArgs = @($installer, 'install', '--install-root', $InstallRoot)
 if ($SourceRoot) { $nodeArgs += @('--source-root', $SourceRoot) }
 if ($Rollback) { $nodeArgs += '--rollback' }
 if ($RegisterClients) { $nodeArgs += '--register-clients' }

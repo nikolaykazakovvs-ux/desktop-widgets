@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, renameSync, rmSync, statSync, readdirSync, symlinkSync, existsSync, chmodSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, renameSync, rmSync, statSync, readdirSync, symlinkSync, existsSync, chmodSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
@@ -19,7 +19,7 @@ if (process.platform !== 'win32') process.umask(0o077);
 const here = fileURLToPath(new URL('.', import.meta.url));
 const repo = join(here, '..', '..');
 const fixtures = join(repo, 'telemetry', 'fixtures');
-const work = join(repo, '.work', 'bridge-tests');
+const work = join(repo, '.work', 'p2-bridge-macos-r2', 'bridge-tests');
 mkdirSync(work, { recursive: true });
 const AS_OF = '2026-01-01T12:00:00Z';
 const python = process.env.PYTHON || 'python';
@@ -993,6 +993,8 @@ test('cross-platform roots: win32, darwin, linux mirror AppPaths.StandardRoot() 
   assert.equal(standardLiveDir({ HOME: '/home/alice' }, 'linux'), '/home/alice/.local/state/DesktopWidgets/telemetry');
   assert.equal(standardDesktopWidgetsRoot({ HOME: '/home/alice', XDG_STATE_HOME: '/var/state' }, 'linux'), '/var/state/DesktopWidgets');
   assert.equal(standardLiveDir({ HOME: '/home/alice', XDG_STATE_HOME: '/var/state' }, 'linux'), '/var/state/DesktopWidgets/telemetry');
+  assert.equal(standardDesktopWidgetsRoot({ HOME: '/home/alice', XDG_STATE_HOME: '//srv/state' }, 'linux'), '/srv/state/DesktopWidgets');
+  assert.equal(standardLiveDir({ HOME: '/home/alice', XDG_STATE_HOME: '//srv/state' }, 'linux'), '/srv/state/DesktopWidgets/telemetry');
   // relative or empty XDG_STATE_HOME falls back to ~/.local/state/DesktopWidgets
   assert.equal(standardDesktopWidgetsRoot({ HOME: '/home/alice', XDG_STATE_HOME: 'relative/state' }, 'linux'), '/home/alice/.local/state/DesktopWidgets');
   assert.equal(standardDesktopWidgetsRoot({ HOME: '/home/alice', XDG_STATE_HOME: '' }, 'linux'), '/home/alice/.local/state/DesktopWidgets');
@@ -1023,27 +1025,52 @@ test('POSIX path validation, case sensitivity rules and case-insensitive fixture
   assert.equal(within('/home/Alice/DesktopWidgets/telemetry', '/home/alice/DesktopWidgets/telemetry', 'linux'), false);
   assert.equal(within('/home/Alice/DesktopWidgets/telemetry', '/home/alice/DesktopWidgets/telemetry', 'linux', { ignoreCase: true }), true);
 
-  // Fixture directory protection cannot be bypassed by letter case on any OS (both canonical and limits-xplat roots)
-  const macEnv = { HOME: '/Users/Alice' };
+  // Fixture directory protection cannot be bypassed by letter case on any OS (both canonical and limits-xplat roots).
+  // Build simulated roots from a guaranteed canonical existing directory (realpathSync.native) so host symlinks such as
+  // /home -> /System/Volumes/Data/home on macOS never trigger alias_or_reparse_in_telemetry_path before the fixture guard.
+  const toPosixOnHost = p => (process.platform === 'win32' && /^[A-Za-z]:\\/.test(p) ? p.slice(2).replaceAll('\\', '/') : p);
+  const rawGuardRoot = realpathSync.native(tempDir('fixture-guard-'));
+  const canonicalBase = toPosixOnHost(rawGuardRoot);
+  const macHome = `${canonicalBase}/Users/Alice`;
+  const macHomeLower = `${canonicalBase}/Users/alice`;
+  const macHomeUpper = `${canonicalBase}/Users/ALICE`;
+  const macEnv = { HOME: macHome };
   for (const forbidden of [
-    '/Users/Alice/Library/Application Support/DesktopWidgets/telemetry',
-    '/Users/alice/library/application support/desktopwidgets/telemetry',
-    '/Users/alice/Library/Application Support/DesktopWidgets/limits-xplat/telemetry',
-    '/Users/ALICE/Library/Application Support/DesktopWidgets/LIMITS-XPLAT/TELEMETRY/sub',
+    `${macHome}/Library/Application Support/DesktopWidgets/telemetry`,
+    `${macHomeLower}/library/application support/desktopwidgets/telemetry`,
+    `${macHomeLower}/Library/Application Support/DesktopWidgets/limits-xplat/telemetry`,
+    `${macHomeUpper}/Library/Application Support/DesktopWidgets/LIMITS-XPLAT/TELEMETRY/sub`,
   ]) {
     assert.throws(() => new TelemetryReader({ directory: forbidden, mode: 'fixture', env: macEnv, platform: 'darwin' }),
       e => e instanceof ConfigError && e.message === 'fixture_live_directory_forbidden', `darwin fixture guard: ${forbidden}`);
   }
-  const linuxEnv = { HOME: '/home/alice', DESKTOP_WIDGETS_TELEMETRY_DIR: '/opt/DesktopWidgets/Telemetry' };
+  const linuxHome = `${canonicalBase}/home/alice`;
+  const linuxHomeUpper = `${canonicalBase}/home/ALICE`;
+  const linuxOpt = `${canonicalBase}/opt/DesktopWidgets/Telemetry`;
+  const linuxOptLower = `${canonicalBase}/opt/desktopwidgets/telemetry`;
+  const linuxEnv = { HOME: linuxHome, DESKTOP_WIDGETS_TELEMETRY_DIR: linuxOpt };
   for (const forbidden of [
-    '/home/alice/.local/state/DesktopWidgets/telemetry',
-    '/home/ALICE/.local/state/desktopwidgets/telemetry',
-    '/home/alice/.local/state/desktopwidgets/limits-xplat/telemetry',
-    '/opt/desktopwidgets/telemetry',
+    `${linuxHome}/.local/state/DesktopWidgets/telemetry`,
+    `${linuxHomeUpper}/.local/state/desktopwidgets/telemetry`,
+    `${linuxHome}/.local/state/desktopwidgets/limits-xplat/telemetry`,
+    linuxOptLower,
   ]) {
     assert.throws(() => new TelemetryReader({ directory: forbidden, mode: 'fixture', env: linuxEnv, platform: 'linux' }),
       e => e instanceof ConfigError && e.message === 'fixture_live_directory_forbidden', `linux fixture guard: ${forbidden}`);
   }
+  // When an ancestor like /home is a symlink/junction (as on macOS where /home -> /System/Volumes/Data/home),
+  // a non-canonical path through the link is rejected with alias_or_reparse_in_telemetry_path, whereas canonical paths
+  // built from realpathSync.native above reach fixture_live_directory_forbidden on every OS.
+  const realDataHome = join(rawGuardRoot, 'System', 'Volumes', 'Data', 'home');
+  const linkHome = join(rawGuardRoot, 'mac-home-link');
+  mkdirSync(realDataHome, { recursive: true });
+  symlinkSync(realDataHome, linkHome, 'junction');
+  assert.throws(() => new TelemetryReader({
+    directory: `${toPosixOnHost(linkHome)}/alice/.local/state/DesktopWidgets/telemetry`,
+    mode: 'fixture',
+    env: { HOME: `${toPosixOnHost(linkHome)}/alice` },
+    platform: 'linux',
+  }), e => e instanceof ConfigError && e.message === 'alias_or_reparse_in_telemetry_path');
 });
 
 test('POSIX reader: symlink rejection, uid and 0700/0600 mode checks, and read-diagnostics 1.1.0 POSIX refusal details', () => {
@@ -1160,4 +1187,27 @@ test('POSIX reader: symlink rejection, uid and 0700/0600 mode checks, and read-d
     fs.fstatSync = origFstat;
     syncBuiltinESMExports();
   }
+
+  // CLI startup failure on non-private telemetry directory reports the allowlisted detail code on stderr (exit 2)
+  const badStartupDir = tempDir('startup-bad-priv-');
+  if (process.platform === 'win32') {
+    execFileSync('icacls.exe', [badStartupDir, '/grant', '*S-1-1-0:(OI)(CI)(M)']);
+  } else {
+    chmodSync(badStartupDir, 0o755);
+  }
+  const runCliErr = args => {
+    try {
+      execFileSync(process.execPath, [join(here, 'cli.mjs'), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      return { code: 0, err: '' };
+    } catch (e) {
+      return { code: e.status, err: String(e.stderr ?? '').trim() };
+    }
+  };
+  const expectedStartupDetail = process.platform === 'win32' ? 'untrusted_allow_ace' : 'non_private_mode';
+  const rFacts = runCliErr(['facts', '--json', '--telemetry-dir', badStartupDir]);
+  assert.equal(rFacts.code, 2);
+  assert.equal(rFacts.err, expectedStartupDetail);
+  const rDiag = runCliErr(['diagnose', '--json', '--telemetry-dir', badStartupDir]);
+  assert.equal(rDiag.code, 2);
+  assert.equal(rDiag.err, expectedStartupDetail);
 });

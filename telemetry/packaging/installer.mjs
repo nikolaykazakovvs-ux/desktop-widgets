@@ -2,17 +2,18 @@
 // Supports Windows (win32), macOS (darwin) and Linux (linux).
 import {
   existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, copyFileSync,
-  renameSync, rmSync, statSync, lstatSync, chmodSync, constants as fsConstants
+  renameSync, rmSync, statSync, lstatSync, chmodSync, chownSync, realpathSync, readlinkSync,
+  constants as fsConstants
 } from 'node:fs';
 import {
-  join, resolve, dirname, basename, sep,
+  join, resolve, dirname, basename, isAbsolute, sep,
   win32 as winPath, posix as posixPath
 } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { querySddlSync, closeSddlHelper } from '../bridge/sddl-helper.mjs';
+import { querySddlSync, copyFileAclSync, closeSddlHelper } from '../bridge/sddl-helper.mjs';
 import { getCurrentUserSid, standardDesktopWidgetsRoot } from '../bridge/reader.mjs';
 
 export { standardDesktopWidgetsRoot };
@@ -22,7 +23,7 @@ const pathOf = (platform = process.platform) => (platform === 'win32' ? winPath 
 const isCaseInsensitive = (platform = process.platform) => platform === 'win32' || platform === 'darwin';
 
 const wordCollator = new Intl.Collator('en-US', { sensitivity: 'variant', caseFirst: 'lower' });
-export const wordSort = (a, b) => wordCollator.compare(a.replaceAll('-', ''), b.replaceAll('-', '')) || wordCollator.compare(a, b);
+export const wordSort = (a, b) => wordCollator.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
 
 export function defaultInstallRoot(env = process.env, platform = process.platform) {
   const root = standardDesktopWidgetsRoot(env, platform);
@@ -173,7 +174,7 @@ export function computeSourceVersionPlan(sourceTelemetryDir) {
   }
   files.sort((a, b) => wordSort(a.path, b.path));
   const pkg = JSON.parse(readFileSync(join(sourceTelemetryDir, 'bridge', 'package.json'), 'utf8'));
-  return { id: computeVersionIdFromFiles(files, pkg.version), version: pkg.version };
+  return { id: computeVersionIdFromFiles(files, pkg.version), version: pkg.version, idFiles: files };
 }
 
 export function testManifest(versionDir) {
@@ -315,18 +316,50 @@ export function assertPrivateInstallRoot(root, { platform = process.platform, ge
 }
 
 // ---------- Atomic writes, launchers & discovery.json ----------
-export function writeAtomicBytes(filePath, bytes, { mode = null, guard = null } = {}) {
-  const tmp = `${filePath}.tmp-wb-${randomUUID().replaceAll('-', '')}`;
-  writeFileSync(tmp, bytes, mode !== null ? { mode } : undefined);
-  if (mode !== null && process.platform !== 'win32') {
-    try { chmodSync(tmp, mode); } catch {}
+export function resolveWriteTargetPath(filePath) {
+  let current = filePath;
+  for (let depth = 0; depth < 40; depth++) {
+    let st;
+    try { st = lstatSync(current); } catch { return current; }
+    if (!st.isSymbolicLink()) return current;
+    try { return realpathSync(current); } catch {
+      const link = readlinkSync(current);
+      current = isAbsolute(link) ? link : resolve(dirname(current), link);
+    }
   }
+  throw new Error(`Too many levels of symbolic links: ${filePath}`);
+}
+
+export function writeAtomicBytes(filePath, bytes, { mode = null, guard = null } = {}) {
+  const targetPath = resolveWriteTargetPath(filePath);
+  let existingStat = null;
   try {
-    if (existsSync(filePath)) {
+    if (existsSync(targetPath)) existingStat = lstatSync(targetPath);
+  } catch {}
+  const effectiveMode = mode !== null
+    ? mode
+    : (existingStat && existingStat.mode !== undefined ? (Number(existingStat.mode) & 0o7777) : null);
+  const tmp = `${targetPath}.tmp-wb-${randomUUID().replaceAll('-', '')}`;
+  writeFileSync(tmp, bytes, effectiveMode !== null ? { mode: effectiveMode } : undefined);
+  try {
+    if (existingStat) {
+      if (process.platform === 'win32') {
+        if (!copyFileAclSync(targetPath, tmp)) {
+          throw new Error(`Failed to preserve security descriptor for ${targetPath}`);
+        }
+      }
+      if (existingStat.uid !== undefined && existingStat.gid !== undefined) {
+        try { chownSync(tmp, Number(existingStat.uid), Number(existingStat.gid)); } catch {}
+      }
+    }
+    if (effectiveMode !== null) {
+      try { chmodSync(tmp, effectiveMode); } catch {}
+    }
+    if (existingStat || existsSync(targetPath)) {
       for (let a = 1; ; a++) {
         if (guard && !guard()) return false;
         try {
-          renameSync(tmp, filePath);
+          renameSync(tmp, targetPath);
           break;
         } catch (err) {
           if (a >= 5 || (err.code !== 'EBUSY' && err.code !== 'EPERM' && err.code !== 'EACCES')) throw err;
@@ -335,10 +368,10 @@ export function writeAtomicBytes(filePath, bytes, { mode = null, guard = null } 
       }
     } else {
       if (guard && !guard()) return false;
-      renameSync(tmp, filePath);
+      renameSync(tmp, targetPath);
     }
-    if (mode !== null && process.platform !== 'win32') {
-      try { chmodSync(filePath, mode); } catch {}
+    if (effectiveMode !== null && process.platform !== 'win32') {
+      try { chmodSync(targetPath, effectiveMode); } catch {}
     }
     return true;
   } finally {
@@ -972,12 +1005,13 @@ export function scanToml(t) {
   const readValue = () => {
     if (i >= n) throw tomlBad('missing value');
     const c = t[i];
+    let stringValue = null;
     if (c === '"') {
       if (t.startsWith('"""', i)) skipMultiBasic();
-      else readBasic();
+      else stringValue = readBasic();
     } else if (c === '\'') {
       if (t.startsWith("'''", i)) skipMultiLiteral();
-      else readLiteral();
+      else stringValue = readLiteral();
     } else if (c === '[') {
       i++;
       while (true) {
@@ -1014,7 +1048,7 @@ export function scanToml(t) {
         while (i < n && !' \t\r\n,]}#'.includes(t[i])) i++;
       }
     }
-    return i;
+    return { end: i, stringValue };
   };
 
   while (i < n) {
@@ -1046,8 +1080,8 @@ export function scanToml(t) {
     if (i >= n || t[i] !== '=') throw tomlBad("expected '=' after key");
     i++; ws();
     const vs = i;
-    const ve = readValue();
-    keys.push({ fullPath: [...cur, ...kp], table: curTable, value: t.slice(vs, ve) });
+    const { end: ve, stringValue } = readValue();
+    keys.push({ fullPath: [...cur, ...kp], table: curTable, value: t.slice(vs, ve), stringValue });
     i = toEol(i); if (i < n) i = eol(i);
     if (curTable >= 0) tables[curTable].contentEnd = i;
   }
@@ -1068,15 +1102,11 @@ export function scanToml(t) {
 
 export function decodeTomlString(value) {
   const v = value.trim();
-  if (v.length >= 2 && v[0] === '"' && !v.startsWith('"""')) {
+  if (v.length >= 2 && ((v[0] === '"' && !v.startsWith('"""')) || (v[0] === '\'' && !v.startsWith("'''")))) {
     try {
       const doc = scanToml(`k = ${v}\n`);
-      if (doc.keys.length === 1) return JSON.parse(v);
+      if (doc.keys.length === 1 && doc.keys[0].value === v) return doc.keys[0].stringValue;
     } catch { return null; }
-  }
-  if (v.length >= 2 && v[0] === '\'' && !v.startsWith("'''")) {
-    const inner = v.slice(1, -1);
-    if (!inner.includes('\'') && !inner.includes('\r') && !inner.includes('\n')) return inner;
   }
   return null;
 }
@@ -1191,12 +1221,26 @@ export function editTomlMcpServer({ bytes, name, desired, launcher, remove = fal
 }
 
 export function newConfigBackup(filePath) {
+  const targetPath = resolveWriteTargetPath(filePath);
+  let existingStat = null;
+  try { existingStat = lstatSync(targetPath); } catch {}
   const now = new Date();
   const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
   for (let n = 1; n <= 1000; n++) {
     const dest = n === 1 ? `${filePath}.bak-widgets-bridge-${stamp}` : `${filePath}.bak-widgets-bridge-${stamp}-${n}`;
     try {
-      copyFileSync(filePath, dest, fsConstants.COPYFILE_EXCL);
+      copyFileSync(targetPath, dest, fsConstants.COPYFILE_EXCL);
+      if (process.platform === 'win32') {
+        copyFileAclSync(targetPath, dest);
+      }
+      if (existingStat) {
+        if (existingStat.uid !== undefined && existingStat.gid !== undefined) {
+          try { chownSync(dest, Number(existingStat.uid), Number(existingStat.gid)); } catch {}
+        }
+        if (existingStat.mode !== undefined) {
+          try { chmodSync(dest, Number(existingStat.mode) & 0o7777); } catch {}
+        }
+      }
       return dest;
     } catch (err) {
       if (err.code !== 'EEXIST' && !existsSync(dest)) throw err;
@@ -1379,7 +1423,7 @@ export function invokeClientAdapter({
         if (stillOurs()) {
           if (existed) restored = Boolean(writeBytesFn(adapter.path, orig, { guard: stillOurs }));
           else {
-            try { rmSync(adapter.path, { force: true }); } catch {}
+            try { rmSync(resolveWriteTargetPath(adapter.path), { force: true }); } catch {}
             restored = !isFile(adapter.path);
           }
         }
@@ -1405,11 +1449,11 @@ export function invokeClientAdapter({
   return rep;
 }
 
-function detectRunningClientProcesses(platform = process.platform) {
+export function detectRunningClientProcesses(platform = process.platform, { execFileSyncFn = execFileSync } = {}) {
   const targets = ['claude', 'codex', 'kimi', 'agy', 'Antigravity'];
   try {
     if (platform === 'win32') {
-      const out = execFileSync('tasklist.exe', ['/fo', 'csv', '/nh'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 3000 });
+      const out = execFileSyncFn('tasklist.exe', ['/fo', 'csv', '/nh'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 3000 });
       const found = new Set();
       for (const line of out.split(/\r?\n/)) {
         const m = /^"([^"]+)"/.exec(line);
@@ -1421,7 +1465,7 @@ function detectRunningClientProcesses(platform = process.platform) {
       }
       return [...found].sort();
     }
-    const out = execFileSync('ps', ['-A', '-o', 'comm='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 });
+    const out = execFileSyncFn('ps', ['-ww', '-A', '-o', 'comm='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 });
     const found = new Set();
     for (const line of out.split(/\r?\n/)) {
       const base = basename(line.trim());
@@ -1594,7 +1638,11 @@ export function installBridge({
 
   let exitCode = 0;
   if (dryRun) {
-    const { id } = computeSourceVersionPlan(tel);
+    let { id, version, idFiles } = computeSourceVersionPlan(tel);
+    if (!existsSync(join(root, 'versions', id))) {
+      const sameId = findExistingVersionWithSameFiles(root, version, idFiles, ID_FILE_FILTER);
+      if (sameId) id = sameId;
+    }
     const dest = join(root, 'versions', id);
     let status = 'installed';
     if (existsSync(dest)) {
@@ -1614,9 +1662,6 @@ export function installBridge({
     };
     if (doRegister) {
       try {
-        if (packagingDir && (!existsSync(join(packagingDir, 'Registration.ps1')) || !existsSync(join(packagingDir, 'Register-Clients.ps1')))) {
-          throw new Error(`Registration module missing in ${packagingDir}`);
-        }
         const reg = registerClients({ installRoot: root, homeDir: clientsHomeDir, dryRun: true, skipLauncherCheck: true, platform, env });
         result.registration = reg.report.clients;
         if (reg.report.warnings.length > 0) result.registration_warnings = reg.report.warnings;
@@ -1640,7 +1685,11 @@ export function installBridge({
     }
     const files = newManifestObject(stage);
     const pkg = JSON.parse(readFileSync(join(stage, 'bridge', 'package.json'), 'utf8'));
-    const id = computeVersionIdFromFiles(files, pkg.version);
+    let id = computeVersionIdFromFiles(files, pkg.version);
+    if (!existsSync(join(root, 'versions', id))) {
+      const sameId = findExistingVersionWithSameFiles(root, pkg.version, files);
+      if (sameId) id = sameId;
+    }
     const manifest = {
       id,
       version: pkg.version,
@@ -1680,9 +1729,6 @@ export function installBridge({
     };
     if (doRegister) {
       try {
-        if (packagingDir && (!existsSync(join(packagingDir, 'Registration.ps1')) || !existsSync(join(packagingDir, 'Register-Clients.ps1')))) {
-          throw new Error(`Registration module missing in ${packagingDir}`);
-        }
         const reg = registerClients({ installRoot: root, homeDir: clientsHomeDir, platform, env });
         result.registration = reg.report.clients;
         if (reg.report.warnings.length > 0) result.registration_warnings = reg.report.warnings;
@@ -1711,16 +1757,50 @@ function testBridgeVersionDir(dirPath, dirName) {
   }
 }
 
-function getRunningNodeCommandLines(platform = process.platform) {
+function findExistingVersionWithSameFiles(root, packageVersion, candidateFiles, filterFn = null) {
+  const vroot = join(root, 'versions');
+  if (!existsSync(vroot)) return null;
+  const want = new Map();
+  for (const f of candidateFiles) {
+    if (!filterFn || filterFn(f.path)) want.set(f.path, f.sha256);
+  }
+  const cur = readCurrent(root);
+  const entries = readdirSync(vroot, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name);
+  if (cur?.current && entries.includes(cur.current)) {
+    entries.splice(entries.indexOf(cur.current), 1);
+    entries.unshift(cur.current);
+  }
+  for (const name of entries) {
+    const vdir = join(vroot, name);
+    if (!testBridgeVersionDir(vdir, name)) continue;
+    try {
+      const m = JSON.parse(readFileSync(join(vdir, 'manifest.json'), 'utf8'));
+      if (m.version !== packageVersion || !Array.isArray(m.files)) continue;
+      const have = new Map();
+      for (const f of m.files) {
+        if (!filterFn || filterFn(f.path)) have.set(f.path, f.sha256);
+      }
+      if (have.size !== want.size) continue;
+      let match = true;
+      for (const [k, v] of want) {
+        if (have.get(k) !== v) { match = false; break; }
+      }
+      if (match && testManifest(vdir).ok) return name;
+    } catch {}
+  }
+  return null;
+}
+
+export function getRunningNodeCommandLines(platform = process.platform, { execFileSyncFn = execFileSync } = {}) {
   try {
     if (platform === 'win32') {
-      const out = execFileSync('powershell.exe', [
+      const out = execFileSyncFn('powershell.exe', [
         '-NoProfile', '-NonInteractive', '-Command',
         "Get-CimInstance Win32_Process -Filter \"Name = 'node.exe'\" -ErrorAction SilentlyContinue | ForEach-Object { $_.CommandLine }"
       ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 5000 });
       return out.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     }
-    const out = execFileSync('ps', ['-A', '-o', 'args='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 });
+    const out = execFileSyncFn('ps', ['-ww', '-A', '-o', 'args='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 });
     return out.split(/\r?\n/).map(s => s.trim()).filter(s => s.includes('node'));
   } catch {
     return [];
@@ -1735,6 +1815,7 @@ export function uninstallBridge({
   dryRun = false,
   platform = process.platform,
   env = process.env,
+  getRunningNodeCommandLinesFn = getRunningNodeCommandLines,
 } = {}) {
   const pOps = pathOf(platform);
   const resolvedRoot = installRoot || defaultInstallRoot(env, platform);
@@ -1749,7 +1830,7 @@ export function uninstallBridge({
       exitCode: 0,
     };
   }
-  const vroot = join(root, 'versions');
+  const vroot = pOps.join(root, 'versions');
   const markers = [
     'current.json', 'bridge-cli.cmd', 'bridge-server.cmd',
     'widgets-bridge.cmd', 'widgets-bridge-server.cmd',
@@ -1800,10 +1881,10 @@ export function uninstallBridge({
 
   const keepSet = new Set(keepVersion);
   if (existsSync(vroot)) {
-    const commandLines = getRunningNodeCommandLines(platform);
+    const commandLines = getRunningNodeCommandLinesFn(platform);
     for (const e of readdirSync(vroot, { withFileTypes: true })) {
       if (!e.isDirectory()) continue;
-      const vFull = join(vroot, e.name);
+      const vFull = pOps.join(vroot, e.name);
       const relName = pOps.join('versions', e.name);
       if (!testBridgeVersionDir(vFull, e.name)) {
         foreign.push(relName);
@@ -2025,18 +2106,20 @@ export function parseCliArgs(argv) {
     platform: process.platform,
     pretty: false,
   };
-  let i = 0;
-  if (argv.length > 0 && ['install', 'update', 'rollback', 'uninstall', 'register', 'health'].includes(argv[0])) {
-    opts.command = argv[0];
-    if (opts.command === 'rollback') {
-      opts.command = 'install';
-      opts.rollback = true;
-    }
-    i = 1;
-  }
-  for (; i < argv.length; i++) {
+  let commandSet = false;
+  const subcommands = new Set(['install', 'update', 'rollback', 'uninstall', 'register', 'health']);
+  for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
+    if (!commandSet && subcommands.has(arg)) {
+      commandSet = true;
+      opts.command = arg;
+      if (opts.command === 'rollback') {
+        opts.command = 'install';
+        opts.rollback = true;
+      }
+      continue;
+    }
     if (arg === '--source-root' && next !== undefined) opts.sourceRoot = argv[++i];
     else if (arg === '--install-root' && next !== undefined) opts.installRoot = argv[++i];
     else if (arg === '--rollback') opts.rollback = true;

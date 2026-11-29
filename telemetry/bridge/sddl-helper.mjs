@@ -57,3 +57,25 @@ export function querySddlSync(path, timeoutMs = null) {
     return null;
   }
 }
+
+// Copies the Windows security descriptor (DACL including protection flags, plus Owner/Group when different and permitted)
+// from srcPath to dstPath via the same long-lived PowerShell worker. Returns true on success.
+export function copyFileAclSync(srcPath, dstPath, timeoutMs = null) {
+  if (process.platform !== 'win32') return true;
+  try {
+    helper ??= startHelper();
+    const current = helper;
+    Atomics.store(current.ctl, 0, 0);
+    current.worker.postMessage({ op: 'copyAcl', src: srcPath, dst: dstPath });
+    const wait = timeoutMs ?? (current.queries === 0 ? FIRST_QUERY_TIMEOUT_MS : QUERY_TIMEOUT_MS);
+    current.queries++;
+    Atomics.wait(current.ctl, 0, 0, wait);
+    const state = Atomics.load(current.ctl, 0);
+    if (state === 1) return true;
+    if (state === 0) closeSddlHelper();
+    return false;
+  } catch {
+    closeSddlHelper();
+    return false;
+  }
+}

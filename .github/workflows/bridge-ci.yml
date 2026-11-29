@@ -80,26 +80,33 @@ jobs:
           work_base="$(python -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$RUNNER_TEMP")/bridge-posix-smoke"
           install_root="$work_base/Library/Application Support/DesktopWidgets/bridge"
           fake_home="$work_base/home"
-          mkdir -p "$fake_home/.codex" "$fake_home/.kimi-code" "$fake_home/.gemini/config"
+          dotfiles="$work_base/dotfiles"
+          mkdir -p "$fake_home/.codex" "$fake_home/.kimi-code" "$fake_home/.gemini/config" "$dotfiles"
           printf '{\n  "mcpServers": {}\n}\n' > "$fake_home/.claude.json"
+          chmod 600 "$fake_home/.claude.json"
+          printf 'model = "o3"\n' > "$dotfiles/config.toml"
+          chmod 600 "$dotfiles/config.toml"
+          ln -s "$dotfiles/config.toml" "$fake_home/.codex/config.toml"
 
-          # 1. --dry-run must not create install_root or alter client configs
-          ./telemetry/packaging/install-bridge.sh \
+          # 1. --dry-run (with explicit install subcommand) must not create install_root or alter client configs
+          ./telemetry/packaging/install-bridge.sh install \
             --install-root "$install_root" \
             --register-clients \
             --clients-home-dir "$fake_home" \
             --dry-run
           test ! -e "$install_root"
-          test ! -e "$fake_home/.codex/config.toml"
 
-          # 2. Full install and client registration
-          ./telemetry/packaging/install-bridge.sh \
+          # 2. Full install and client registration (preserves 0600 mode and symlink target)
+          ./telemetry/packaging/install-bridge.sh install \
             --install-root "$install_root" \
             --register-clients \
             --clients-home-dir "$fake_home"
           test -x "$install_root/widgets-bridge"
           test -x "$install_root/widgets-bridge-server"
           test -f "$install_root/discovery.json"
+          test -L "$fake_home/.codex/config.toml"
+          python -c 'import os, sys; assert (os.stat(sys.argv[1]).st_mode & 0o777) == 0o600; assert (os.stat(sys.argv[2]).st_mode & 0o777) == 0o600' \
+            "$fake_home/.claude.json" "$dotfiles/config.toml"
 
           # 3. Health check and direct launcher execution on a path with spaces
           ./telemetry/packaging/install-bridge.sh health --install-root "$install_root"
@@ -110,8 +117,8 @@ jobs:
             --fixture "$GITHUB_WORKSPACE/telemetry/fixtures/normal" \
             --as-of 2026-01-01T12:00:00Z > "$work_base/diagnose.json"
 
-          # 4. Idempotent second run and clean uninstall
-          ./telemetry/packaging/install-bridge.sh \
+          # 4. Idempotent update subcommand and clean uninstall (preserves symlink and 0600 mode)
+          ./telemetry/packaging/install-bridge.sh update \
             --install-root "$install_root" \
             --register-clients \
             --clients-home-dir "$fake_home"
@@ -119,6 +126,9 @@ jobs:
             --install-root "$install_root" \
             --clients-home-dir "$fake_home"
           test ! -e "$install_root"
+          test -L "$fake_home/.codex/config.toml"
+          python -c 'import os, sys; assert (os.stat(sys.argv[1]).st_mode & 0o777) == 0o600; assert (os.stat(sys.argv[2]).st_mode & 0o777) == 0o600' \
+            "$fake_home/.claude.json" "$dotfiles/config.toml"
 
       - name: Run Windows PowerShell wrapper checks (Test-Registration & Test-InstallSafety)
         if: runner.os == 'Windows'

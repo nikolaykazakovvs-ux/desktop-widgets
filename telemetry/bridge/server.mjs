@@ -54,6 +54,9 @@ try {
     return server;
   });
 } catch (error) {
-  process.stderr.write(`${error.code === 'config_error' ? error.message : 'bridge_server_startup_failed'}\n`);
+  const code = error?.code === 'config_error'
+    ? error.message
+    : (typeof error?.diag?.detail === 'string' ? error.diag.detail : 'bridge_server_startup_failed');
+  process.stderr.write(`${code}\n`);
   process.exitCode = 2;
 }

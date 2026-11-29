@@ -12,9 +12,30 @@ const script = [
   '$o=[Console]::Out',
   'while(($l=[Console]::In.ReadLine()) -ne $null){',
   '  try{',
-  '    $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($l))',
-  "    $i=Get-Item -LiteralPath $p -Force",
-  "    $o.WriteLine('OK '+$i.GetAccessControl('Owner,Group,Access').GetSecurityDescriptorSddlForm('Owner,Group,Access'))",
+  "    if($l.StartsWith('COPY ')){",
+  "      $sp=$l.Split(' ')",
+  '      $src=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($sp[1]))',
+  '      $dst=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($sp[2]))',
+  "      $srcSd=(Get-Item -LiteralPath $src -Force).GetAccessControl('Owner,Group,Access')",
+  '      $dstItem=Get-Item -LiteralPath $dst -Force',
+  '      $sd=New-Object Security.AccessControl.FileSecurity',
+  "      $sd.SetSecurityDescriptorSddlForm($srcSd.GetSecurityDescriptorSddlForm('Access'),'Access')",
+  '      $dstItem.SetAccessControl($sd)',
+  "      $srcOg=$srcSd.GetSecurityDescriptorSddlForm('Owner,Group')",
+  "      $dstOg=$dstItem.GetAccessControl('Owner,Group').GetSecurityDescriptorSddlForm('Owner,Group')",
+  '      if($srcOg -ne $dstOg){',
+  '        try{',
+  '          $og=New-Object Security.AccessControl.FileSecurity',
+  "          $og.SetSecurityDescriptorSddlForm($srcOg,'Owner,Group')",
+  '          $dstItem.SetAccessControl($og)',
+  '        }catch{}',
+  '      }',
+  "      $o.WriteLine('OK 1')",
+  '    }else{',
+  '      $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($l))',
+  '      $i=Get-Item -LiteralPath $p -Force',
+  "      $o.WriteLine('OK '+$i.GetAccessControl('Owner,Group,Access').GetSecurityDescriptorSddlForm('Owner,Group,Access'))",
+  '    }',
   "  }catch{ $o.WriteLine('ERR') }",
   '  $o.Flush()',
   '}',
@@ -61,6 +82,12 @@ parentPort.on('message', message => {
   try {
     const target = ensureChild();
     waiting = true;
-    target.stdin.write(`${Buffer.from(String(message.path), 'utf8').toString('base64')}\n`);
+    if (message.op === 'copyAcl') {
+      const bSrc = Buffer.from(String(message.src), 'utf8').toString('base64');
+      const bDst = Buffer.from(String(message.dst), 'utf8').toString('base64');
+      target.stdin.write(`COPY ${bSrc} ${bDst}\n`);
+    } else {
+      target.stdin.write(`${Buffer.from(String(message.path), 'utf8').toString('base64')}\n`);
+    }
   } catch { if (waiting) finish(2); else { Atomics.store(ctl, 0, 2); Atomics.notify(ctl, 0); } }
 });

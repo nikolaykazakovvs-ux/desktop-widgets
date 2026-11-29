@@ -13,6 +13,9 @@ try {
   process.stdout.write(`${JSON.stringify(output)}\n`);
   if (options.diagnostics) process.stderr.write(`${JSON.stringify({ bridge: { ...ownMetrics(), elapsed_ms: performance.now() - started, reader: source.reader?.stats ?? null } })}\n`);
 } catch (error) {
-  process.stderr.write(`${error.code === 'config_error' ? error.message : 'bridge_startup_failed'}\n`);
+  const code = error?.code === 'config_error'
+    ? error.message
+    : (typeof error?.diag?.detail === 'string' ? error.diag.detail : 'bridge_startup_failed');
+  process.stderr.write(`${code}\n`);
   process.exitCode = 2;
 }

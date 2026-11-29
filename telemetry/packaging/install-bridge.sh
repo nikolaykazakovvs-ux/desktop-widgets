@@ -34,7 +34,7 @@ for arg in "$@"; do
 done
 
 if [ "$HAS_SOURCE_ROOT" -eq 0 ] && [ "$IS_NON_INSTALL" -eq 0 ]; then
-  exec "$NODE_BIN" "$SCRIPT_DIR/installer.mjs" --source-root "$REPO_ROOT" "$@"
+  exec "$NODE_BIN" "$SCRIPT_DIR/installer.mjs" "$@" --source-root "$REPO_ROOT"
 else
   exec "$NODE_BIN" "$SCRIPT_DIR/installer.mjs" "$@"
 fi

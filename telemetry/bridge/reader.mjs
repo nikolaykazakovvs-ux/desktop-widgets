@@ -54,7 +54,7 @@ export function standardDesktopWidgetsRoot(env = process.env, platform = process
     return home ? posixPath.join(home, 'Library', 'Application Support', 'DesktopWidgets') : null;
   }
   const state = env.XDG_STATE_HOME;
-  if (state && posixPath.isAbsolute(state) && !state.startsWith('//')) {
+  if (state && posixPath.isAbsolute(state)) {
     return posixPath.join(state, 'DesktopWidgets');
   }
   return home ? posixPath.join(home, '.local', 'state', 'DesktopWidgets') : null;
