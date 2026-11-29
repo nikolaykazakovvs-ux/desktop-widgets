@@ -10,6 +10,7 @@ on:
       - 'windows/limits-widget/src/Credits.cs'
   push:
     branches: [main]
+    tags: ['v*']
     paths:
       - '.github/workflows/limits-cross-platform.yml'
       - 'xplat/**'
@@ -104,11 +105,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          app="$RUNNER_TEMP/Лимиты.app"
           rid="${{ matrix.rid }}"
-          xplat/scripts/package-macos.sh "$app" "$rid"
           archive="$RUNNER_TEMP/Limits-$rid.zip"
-          ditto -c -k --keepParent "$app" "$archive"
+          bash xplat/scripts/archive-macos.sh "$archive" "$rid"
           target="$RUNNER_TEMP/Limits smoke test"
           mkdir -p "$target"
           ditto -x -k "$archive" "$target"
@@ -150,6 +149,16 @@ jobs:
           assert (result / "card.png").stat().st_size > 0
           PY
           python xplat/scripts/validate_contract.py "${{ runner.temp }}/limits-selftest/quotas-snapshot.json"
+      - name: Exercise update, failed probe and rollback with two packaged versions
+        run: python xplat/tests/updater/cycle.py "${{ runner.temp }}/update cycle" "${{ runner.temp }}/Limits-${{ matrix.rid }}.zip" "${{ matrix.rid }}"
+
+      - name: Verify release generation and reject a mismatched tag
+        run: python xplat/tests/updater/release_test.py "${{ runner.temp }}/release metadata test" "${{ runner.temp }}/Limits-${{ matrix.rid }}.zip"
+
+      - name: Exercise bundle swap and rollback with native tools substituted
+        shell: bash
+        run: bash xplat/tests/updater/mac-helper-test.sh "$RUNNER_TEMP/mock bundle"
+
       - name: Upload package
         uses: actions/upload-artifact@v4
         with:
@@ -163,3 +172,32 @@ jobs:
           name: Checks-${{ matrix.rid }}
           path: ${{ runner.temp }}/limits-selftest
           if-no-files-found: ignore
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: limits
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Limits-*
+          merge-multiple: true
+          path: dist
+      - name: Verify tag and generate release manifest
+        run: |
+          python -m pip install --disable-pip-version-check -r telemetry/tests/requirements.txt
+          python xplat/scripts/release.py release dist "$GITHUB_REF_NAME"
+      - name: Publish verified archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Лимиты нейросетей $GITHUB_REF_NAME — Windows и macOS" \
+            --generate-notes dist/Limits-win-x64.zip dist/Limits-osx-arm64.zip dist/Limits-osx-x64.zip dist/SHA256SUMS.txt dist/release-manifest.json

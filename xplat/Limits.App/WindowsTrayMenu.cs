@@ -11,6 +11,7 @@ namespace DesktopWidgets.Limits.App
         {
             if (trayMenuOpen) return;
             bool shownAtOpen = CardShown;
+            ReadUpdateStatus();
             uint position = GetMessagePos();
             trayMenuOpen = true;
             DismissPreview(true);
@@ -57,6 +58,7 @@ namespace DesktopWidgets.Limits.App
             {
                 if (root != 0) DestroyMenu(root);
                 trayMenuOpen = false;
+                lastInteraction = Environment.TickCount64;
                 DismissPreview(true);
             }
             if (command > 0) ExecuteTrayCommand((WidgetCommand)(command - 1), shownAtOpen);

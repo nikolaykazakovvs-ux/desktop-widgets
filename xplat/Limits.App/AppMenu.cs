@@ -29,10 +29,12 @@ namespace DesktopWidgets.Limits.App
                 null => null
             } : loginItem?.Status;
 
-        WidgetMenuEntry[] MenuEntries(bool tray, bool shown = false) => WidgetMenu.Build(tray, shown, loginItem != null || windowsLoginItem != null);
+        WidgetMenuEntry[] MenuEntries(bool tray, bool shown = false) => WidgetMenu.Build(tray, shown, loginItem != null || windowsLoginItem != null,
+            OperatingSystem.IsWindows() || OperatingSystem.IsMacOS());
 
         void OpenCardMenu(Control anchor, bool header, bool preview = false)
         {
+            ReadUpdateStatus();
             var menu = new ContextMenu { Placement = header ? PlacementMode.BottomEdgeAlignedRight : PlacementMode.Pointer };
             if (preview)
             {
@@ -89,9 +91,9 @@ namespace DesktopWidgets.Limits.App
             }
             var menu = Build(MenuEntries(true, shown));
             if (shortcutError != null) menu.Items.Add(new NativeMenuItem(shortcutError) { IsEnabled = false });
-            menu.NeedsUpdate += (_, _) => SyncTray();
+            menu.NeedsUpdate += (_, _) => { ReadUpdateStatus(); SyncTray(); };
             menu.Opening += (_, _) => { trayMenuOpen = true; DismissPreview(true); };
-            menu.Closed += (_, _) => trayMenuOpen = false;
+            menu.Closed += (_, _) => { trayMenuOpen = false; lastInteraction = Environment.TickCount64; };
             return menu;
         }
 
@@ -134,6 +136,9 @@ namespace DesktopWidgets.Limits.App
             var command = entry.Command;
             string label = command switch
             {
+                WidgetCommand.Updates when available != null => $"Обновления · доступна {available.Version}",
+                WidgetCommand.InstallUpdate when available != null => $"Установить {available.Version}",
+                WidgetCommand.UpdateStatus => updateStatus ?? $"Установлена {AppUpdater.Version}",
                 WidgetCommand.Opacity => entry.Label + $" · {State.BackgroundOpacity * 100:0}%",
                 WidgetCommand.Scale => entry.Label + $" · {State.Scale * 100:0}%",
                 WidgetCommand.LaunchAtLogin when registration == MacLoginItem.Registration.RequiresApproval =>
@@ -142,6 +147,8 @@ namespace DesktopWidgets.Limits.App
             };
             bool? check = command switch
             {
+                WidgetCommand.CheckAutomatically => State.CheckUpdates,
+                WidgetCommand.InstallAutomatically => State.AutoInstallUpdates,
                 WidgetCommand.AlwaysOnTop => Card.Topmost,
                 WidgetCommand.LockPosition => State.Locked,
                 WidgetCommand.Compact => State.Compact,
@@ -153,6 +160,9 @@ namespace DesktopWidgets.Limits.App
             };
             bool enabled = command switch
             {
+                WidgetCommand.InstallUpdate => available != null && !updating,
+                WidgetCommand.CheckUpdate or WidgetCommand.ArchiveUpdate => !updating,
+                WidgetCommand.UpdateStatus => false,
                 WidgetCommand.Refresh => !Controller.IsRefreshing,
                 WidgetCommand.ResetOrder => State.CardOrder.Count > 0,
                 WidgetCommand.OpacityLess => State.BackgroundOpacity > StateStore.MinBackgroundOpacity,
@@ -176,6 +186,11 @@ namespace DesktopWidgets.Limits.App
         {
             switch (command)
             {
+                case WidgetCommand.CheckUpdate: _ = CheckForUpdates(true); return;
+                case WidgetCommand.InstallUpdate: _ = InstallAvailable(false); return;
+                case WidgetCommand.ArchiveUpdate: _ = ChooseArchive(); return;
+                case WidgetCommand.CheckAutomatically: State.CheckUpdates = !State.CheckUpdates; State.Save(); SyncTray(); return;
+                case WidgetCommand.InstallAutomatically: State.AutoInstallUpdates = !State.AutoInstallUpdates; State.Save(); SyncTray(); return;
                 case WidgetCommand.Refresh: _ = Controller.RefreshAsync(); return;
                 case WidgetCommand.AlwaysOnTop: ToggleTopmost(); return;
                 case WidgetCommand.Settings: OpenSettings(false); return;

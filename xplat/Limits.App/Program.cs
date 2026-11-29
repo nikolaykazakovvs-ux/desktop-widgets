@@ -9,6 +9,8 @@ namespace DesktopWidgets.Limits.App
     {
         public string TelemetryDir, ConfigDir, SelfTestDir, FixtureUsage, ClaudeCommand, CodexCommand;
         public string KimiCommand, AntigravityCommand, ImportWpfDirectory;
+        public string UpdateZip, Sha256, HealthMarker;
+        public bool UpdateProbe;
         public int RefreshSeconds = 300;
         public int SelfTestSeconds = 75;
 
@@ -21,6 +23,10 @@ namespace DesktopWidgets.Limits.App
                 switch (args[i])
                 {
                     case "--telemetry-dir": o.TelemetryDir = DesktopWidgets.Limits.Platform.AppPaths.TelemetryArgument(Next()); break;
+                    case "--apply-update-zip": o.UpdateZip = Path.GetFullPath(Next()); break;
+                    case "--sha256": o.Sha256 = Next(); break;
+                    case "--update-probe": o.UpdateProbe = true; break;
+                    case "--update-health": o.HealthMarker = Path.GetFullPath(Next()); break;
                     case "--import-wpf-settings": o.ImportWpfDirectory = Path.GetFullPath(Next()); break;
                     case "--config-dir": o.ConfigDir = Path.GetFullPath(Next()); break;
                     case "--selftest": o.SelfTestDir = Path.GetFullPath(Next()); break;
@@ -36,6 +42,8 @@ namespace DesktopWidgets.Limits.App
             }
             if (o.FixtureUsage != null && o.TelemetryDir == null)
                 throw new ArgumentException("--fixture-usage requires --telemetry-dir");
+            if (o.UpdateProbe && (o.ConfigDir == null || o.TelemetryDir == null || o.SelfTestDir == null || o.FixtureUsage == null))
+                throw new ArgumentException("Пробному запуску нужны отдельные профиль, телеметрия, отчёт и тестовые данные.");
             return o;
         }
     }
@@ -49,6 +57,7 @@ namespace DesktopWidgets.Limits.App
         public static int Main(string[] args)
         {
             AppPaths paths;
+            FileStream macProfile = null;
             try
             {
                 Options = Options.Parse(args);
@@ -64,15 +73,29 @@ namespace DesktopWidgets.Limits.App
             {
                 if (OperatingSystem.IsWindows())
                 {
-                    Instance = new WindowsInstance(paths.ConfigDirectory, requestShow: Options.ImportWpfDirectory == null);
+                    Instance = new WindowsInstance(paths.ConfigDirectory, requestShow: Options.ImportWpfDirectory == null && Options.UpdateZip == null);
                     if (!Instance.IsPrimary)
                     {
+                        if (Options.UpdateZip != null) { ForwardUpdate(paths); return 0; }
                         if (Options.ImportWpfDirectory == null) return 0;
                         const string message = "Импорт настроек отменён. Завершите работающий виджет с этим профилем и повторите импорт.";
                         new FileLog(paths.ConfigDirectory).Write(message);
                         Console.Error.WriteLine(message);
                         return 2;
                     }
+                }
+                if (OperatingSystem.IsMacOS())
+                {
+                    Directory.CreateDirectory(paths.ConfigDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                    try { macProfile = new FileStream(Path.Combine(paths.ConfigDirectory, ".instance.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+                    catch (IOException) when (Options.UpdateZip != null) { ForwardUpdate(paths); return 0; }
+                }
+                if (Options.UpdateZip != null)
+                {
+                    var update = new AppUpdater(paths, Options);
+                    try { update.FromZip(Options.UpdateZip, Options.Sha256, null).GetAwaiter().GetResult(); }
+                    catch (Exception ex) { update.Log(ex.Message); throw; }
+                    return 0;
                 }
                 if (Options.ImportWpfDirectory != null)
                 {
@@ -88,7 +111,12 @@ namespace DesktopWidgets.Limits.App
                     BuildAvaloniaApp().StartWithClassicDesktopLifetime(Array.Empty<string>(), Avalonia.Controls.ShutdownMode.OnExplicitShutdown));
                 return SelfTest.ExitCode;
             }
-            finally { if (OperatingSystem.IsWindows()) Instance?.Dispose(); }
+            catch (Exception ex) when (Options.UpdateZip != null || (OperatingSystem.IsMacOS() && macProfile == null))
+            {
+                Console.Error.WriteLine(ex.Message);
+                return 2;
+            }
+            finally { macProfile?.Dispose(); if (OperatingSystem.IsWindows()) Instance?.Dispose(); }
         }
 
         internal static void RunDesktop(FileLog log, Action start)
@@ -100,6 +128,9 @@ namespace DesktopWidgets.Limits.App
                 throw; // Preserve runtime termination and the native crash reporter.
             }
         }
+
+        static void ForwardUpdate(AppPaths paths) => UpdateInbox.Send(paths.ConfigDirectory,
+            new UpdateInbox.Request(Options.UpdateZip, Options.Sha256)).GetAwaiter().GetResult();
 
         public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>()
             .UsePlatformDetect()

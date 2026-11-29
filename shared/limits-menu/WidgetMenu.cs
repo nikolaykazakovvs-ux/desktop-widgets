@@ -5,7 +5,7 @@ namespace DesktopWidgets.Limits.Menu
         Separator, ShowHide, Refresh, AlwaysOnTop, LockPosition, Compact, Appearance,
         Theme, ThemeSystem, ThemeLight, ThemeDark, Opacity, OpacityLess, OpacityMore,
         Scale, ScaleLess, ScaleMore, ResetOrder, Subscriptions, Settings, Tools,
-        OpenConfig, OpenFolder, LaunchAtLogin, Quit
+        OpenConfig, OpenFolder, LaunchAtLogin, Quit, Updates, CheckUpdate, InstallUpdate, ArchiveUpdate, CheckAutomatically, InstallAutomatically, UpdateStatus
     }
 
     public sealed class WidgetMenuEntry
@@ -25,7 +25,7 @@ namespace DesktopWidgets.Limits.Menu
     // Both desktop shells render this tree. Only the adapters read live state or execute OS commands.
     public static class WidgetMenu
     {
-        public static WidgetMenuEntry[] Build(bool fromTray, bool cardVisible, bool supportsLaunchAtLogin)
+        public static WidgetMenuEntry[] Build(bool fromTray, bool cardVisible, bool supportsLaunchAtLogin, bool supportsUpdates = false)
         {
             var rows = new System.Collections.Generic.List<WidgetMenuEntry>();
             if (fromTray)
@@ -54,6 +54,14 @@ namespace DesktopWidgets.Limits.Menu
             rows.Add(Item(WidgetCommand.Tools, "Файлы виджета",
                 Item(WidgetCommand.OpenConfig, "Открыть файл настроек"),
                 Item(WidgetCommand.OpenFolder, "Открыть папку виджета")));
+            if (supportsUpdates)
+                rows.Add(Item(WidgetCommand.Updates, "Обновления",
+                    Item(WidgetCommand.CheckUpdate, "Проверить обновления"),
+                    Item(WidgetCommand.InstallUpdate, "Установить обновление"),
+                    Item(WidgetCommand.ArchiveUpdate, "Обновить из архива…"),
+                    Separator(), Item(WidgetCommand.CheckAutomatically, "Проверять обновления"),
+                    Item(WidgetCommand.InstallAutomatically, "Устанавливать обновления автоматически"),
+                    Separator(), Item(WidgetCommand.UpdateStatus, "Версия приложения")));
             if (supportsLaunchAtLogin)
                 rows.Add(Item(WidgetCommand.LaunchAtLogin, "Запускать при входе в систему"));
             rows.Add(Separator());

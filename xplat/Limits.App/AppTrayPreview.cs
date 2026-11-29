@@ -49,7 +49,8 @@ namespace DesktopWidgets.Limits.App
             {
                 WindowsHover = new WindowsTrayHover(() => DismissPreview(true), OpenWindowsTrayMenu,
                     Program.Options.SelfTestDir == null ? null : () => TestTrayRectangle);
-                StartTrayPromotion();
+                if (!Program.Options.UpdateProbe && Environment.GetEnvironmentVariable("LIMITS_ISOLATED_DESKTOP") != "1")
+                    StartTrayPromotion();
             }
             hoverTimer.Tick += CheckTrayHover;
             hoverTimer.Start();

@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Exercise the real coordinator/transaction as an ordinary user. Count authorization calls in a shim.
+set -euo pipefail
+mkdir -p "$1"
+root=$(cd "$1" && pwd)
+scripts=$(cd "$(dirname "$0")/../../packaging/update" && pwd)
+tools="$root/tools"
+mkdir -p "$tools"
+export MAC_TEST_TOOLS="$tools"
+cat > "$tools/codesign" <<'MOCK'
+#!/bin/bash
+set -eu
+for bundle; do :; done
+[[ -x "$bundle/Contents/MacOS/LimitsXplat" ]]
+if [[ "$1" == -dv ]]; then
+    hash=$(git hash-object "$bundle/Contents/MacOS/LimitsXplat")
+    echo "CDHash=$hash" >&2
+fi
+MOCK
+cat > "$tools/osascript" <<'MOCK'
+#!/bin/bash
+set -eu
+if [[ "$1" == -l ]]; then
+    if [[ $(uname -s) == Darwin ]]; then exec /usr/bin/osascript "$@"; fi
+    # Only Darwin has renamex_np. Simulate a completed exchange, never interrupt this stand-in.
+    a=$5 b=$6
+    mv "$a" "$a.tmp" && mv "$b" "$a" && mv "$a.tmp" "$b"
+else
+    [[ "$1" == -e && "$2" == *"with administrator privileges"* ]]
+    echo prompt >> "$MAC_TEST_PROMPTS"
+    shift 2
+    exec "$@"
+fi
+MOCK
+chmod +x "$tools/"*
+make_stage() {
+    mkdir -p "$stage" "$next/Contents/MacOS"
+    sed -e 's@/usr/bin/osascript@"$MAC_TEST_TOOLS/osascript"@g' \
+        -e 's@\[\[ -w \(${install%/\*}\) \]\]@[[ "$protected" == 0 ]]@' \
+        "$scripts/apply-update.sh" > "$stage/apply.sh"
+    sed -e 's@/usr/bin/ditto@/bin/cp -R@g' -e 's@/usr/bin/codesign@"$MAC_TEST_TOOLS/codesign"@g' \
+        -e 's@/usr/bin/osascript@"$MAC_TEST_TOOLS/osascript"@g' "$scripts/mac-files.sh" > "$stage/mac-files.sh"
+    cat > "$next/Contents/MacOS/LimitsXplat" <<'NEW'
+#!/bin/bash
+if [[ $# == 0 ]]; then echo "$$" > "$restarted"; exec sleep 60; fi
+[[ $1 == --update-health && "$outcome" != rollback ]] || exit 42
+printf '%s 1.1.0' "$$" > "$2"
+exec sleep 60
+NEW
+    chmod +x "$next/Contents/MacOS/LimitsXplat"
+}
+run_helper() {
+    result=0
+    /bin/bash "$stage/apply.sh" "$stage" "$parent" "$install" "$next" "$target/log" "$stage/health" 1.1.0 "$1" || result=$?
+}
+stop_child() {
+    local pid
+    pid=$(sed -n 's/.*PID=\([0-9][0-9]*\).*/\1/p' "$target/log" | tail -1)
+    [[ -n "$pid" ]] && kill "$pid"
+}
+for protected in 0 1; do
+  for outcome in success rollback interrupt confirmed; do
+    export protected outcome
+    target="$root/$protected-$outcome"
+    stage="$target/staging/1.1.0"
+    install="$target/Лимиты.app"
+    next="$stage/Лимиты.app"
+    export MAC_TEST_PROMPTS="$target/prompts"
+    mkdir -p "$install/Contents/MacOS"
+    : > "$MAC_TEST_PROMPTS"
+    cat > "$install/Contents/MacOS/LimitsXplat" <<'OLD'
+#!/bin/bash
+echo "$$" > "$restarted"
+exec sleep 60
+OLD
+    export restarted="$target/restarted"
+    chmod +x "$install/Contents/MacOS/LimitsXplat"
+    original=$(git hash-object "$install/Contents/MacOS/LimitsXplat")
+    make_stage
+    candidate=$(git hash-object "$next/Contents/MacOS/LimitsXplat")
+    sleep .01 & parent=$!
+    wait "$parent"
+    transactions=1
+    if [[ "$outcome" == interrupt ]]; then
+        sed '/^: > "\$reserved\/ready"/i\
+kill -KILL $$' "$stage/mac-files.sh" > "$stage/fault.sh"
+        cp "$stage/mac-files.sh" "$target/clean.sh"
+        cp "$stage/fault.sh" "$stage/mac-files.sh"
+        run_helper install
+        [[ $result != 0 && -d "$install.bak" && -d "$stage" ]]
+        cp "$target/clean.sh" "$stage/mac-files.sh"
+        run_helper recover
+        [[ $result == 0 && $(git hash-object "$install/Contents/MacOS/LimitsXplat") == "$original" ]]
+        for ((i=0; i<50; i++)); do [[ -s "$restarted" ]] && break; sleep .1; done
+        kill "$(cat "$restarted")"
+        make_stage
+        transactions=3
+    fi
+    if [[ "$outcome" == confirmed ]]; then
+        # Interrupt the file worker after receiving the child's receipt but before cleanup.
+        cp "$stage/mac-files.sh" "$target/clean.sh"
+        sed '/^trap - EXIT/a\
+kill -KILL $$' "$target/clean.sh" > "$stage/mac-files.sh"
+        run_helper install
+        [[ $result != 0 && -e "$stage/health" && -d "$install.bak" ]]
+        kill "$(cat "$stage/child.pid")"
+        cp "$target/clean.sh" "$stage/mac-files.sh"
+        run_helper recover
+        [[ $result == 0 && ! -e "$stage" && ! -e "$install.bak" && ! -e "$install.update-lock" ]]
+        [[ $(git hash-object "$install/Contents/MacOS/LimitsXplat") == "$candidate" ]]
+        for ((i=0; i<50; i++)); do [[ -s "$restarted" ]] && break; sleep .1; done
+        kill "$(cat "$restarted")"
+        [[ $(wc -l < "$MAC_TEST_PROMPTS") -eq $((protected * 2)) ]]
+        echo "PASS simulated macOS confirmed cleanup, protected=$protected"
+        continue
+    fi
+    run_helper install
+    stop_child
+    if [[ "$outcome" == rollback ]]; then
+        [[ $result != 0 && $(git hash-object "$install/Contents/MacOS/LimitsXplat") == "$original" ]]
+    else
+        [[ $result == 0 && $(git hash-object "$install/Contents/MacOS/LimitsXplat") == "$candidate" ]]
+    fi
+    [[ ! -e "$install.bak" && ! -e "$stage" && ! -e "$install.update-lock" ]]
+    [[ $(wc -l < "$MAC_TEST_PROMPTS") -eq $((protected * transactions)) ]]
+    echo "PASS simulated macOS bundle $outcome, protected=$protected"
+  done
+done
