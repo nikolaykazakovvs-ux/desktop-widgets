@@ -10,8 +10,15 @@ log_line() { printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >> "$log";
 launch() { "$exe" "$@" </dev/null >/dev/null 2>&1 & child=$!; }
 
 printf '%s' "$$" > "$stage/waiting"
-for ((i=0; i<150; i++)); do kill -0 "$parent" 2>/dev/null || break; sleep .2; done
-if kill -0 "$parent" 2>/dev/null; then log_line 'Истекло время ожидания завершения приложения.'; exit 1; fi
+parent_running() {
+    kill -0 "$parent" 2>/dev/null || return 1
+    # A launcher can leave the exited widget unreaped. Its PID exists but it no longer owns any files.
+    local state
+    state=$(/bin/ps -o stat= -p "$parent" 2>/dev/null) || return 0
+    [[ ! $state =~ ^[[:space:]]*Z ]]
+}
+for ((i=0; i<150; i++)); do parent_running || break; sleep .2; done
+if (( i == 150 )) && parent_running; then log_line 'Истекло время ожидания завершения приложения.'; exit 1; fi
 
 if [[ "$mode" != install ]]; then
     # Only successful recovery may continue a pending archive installation.

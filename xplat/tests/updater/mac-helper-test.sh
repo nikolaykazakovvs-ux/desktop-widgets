@@ -32,10 +32,17 @@ else
     exec "$@"
 fi
 MOCK
+cat > "$tools/ps" <<'MOCK'
+#!/bin/bash
+# Model a parent's transition from live to exited-but-unreaped with the same observable PID.
+[[ $1 == -o && $2 == stat= && $3 == -p && $4 == "$fixture_parent" ]] || exit 1
+if [[ ! -e "$ps_samples" ]]; then echo S > "$ps_samples"; echo ' S+'; else echo Z >> "$ps_samples"; echo ' Z+'; fi
+MOCK
 chmod +x "$tools/"*
 make_stage() {
     mkdir -p "$stage" "$next/Contents/MacOS"
     sed -e 's@/usr/bin/osascript@"$MAC_TEST_TOOLS/osascript"@g' \
+        -e 's@/bin/ps @"$MAC_TEST_TOOLS/ps" @g' \
         -e 's@\[\[ -w \(${install%/\*}\) \]\]@[[ "$protected" == 0 ]]@' \
         "$scripts/apply-update.sh" > "$stage/apply.sh"
     sed -e 's@/usr/bin/ditto@/bin/cp -R@g' -e 's@/usr/bin/codesign@"$MAC_TEST_TOOLS/codesign"@g' \
@@ -127,8 +134,15 @@ kill -KILL $$' "$target/clean.sh" > "$stage/mac-files.sh"
         echo "PASS simulated macOS confirmed cleanup, protected=$protected"
         continue
     fi
+    if [[ $outcome == success && $protected == 0 ]]; then
+        parent=$$
+        export fixture_parent=$parent ps_samples="$target/ps-samples"
+    fi
     run_helper install
     stop_child
+    if [[ $outcome == success && $protected == 0 ]]; then
+        [[ $(cat "$ps_samples") == $'S\nZ' ]]
+    fi
     if [[ "$outcome" == rollback ]]; then
         [[ $result != 0 && $(git hash-object "$install/Contents/MacOS/LimitsXplat") == "$original" ]]
     else
