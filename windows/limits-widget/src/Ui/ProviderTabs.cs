@@ -6,7 +6,6 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Markup;
-using System.Windows.Media;
 
 namespace LimitsWidget
 {
@@ -25,8 +24,10 @@ namespace LimitsWidget
             foreach (var provider in providers)
             {
                 string label = provider.Title ?? provider.Id;
-                var tab = new RadioButton { Content = CardView.Badge(provider.Id, theme), Style = TabStyle(),
-                    Tag = provider.Id, IsChecked = provider.Id == selected, Width = Step, Height = 34, ToolTip = label };
+                var badge = CardView.Badge(provider.Id, theme);
+                badge.Width = badge.Height = 26;
+                var tab = new RadioButton { Content = badge, Style = TabStyle(), BorderBrush = theme.Text2,
+                    Tag = provider.Id, IsChecked = provider.Id == selected, Width = Step, Height = 42, ToolTip = label };
                 AutomationProperties.SetName(tab, label);
                 tab.Checked += (s, e) => { tab.BringIntoView(); choose(provider); };
                 tab.PreviewKeyDown += (s, e) => Navigate(tab, e);
@@ -81,15 +82,50 @@ namespace LimitsWidget
         {
             if (tabStyle == null) tabStyle = (Style)XamlReader.Parse(
                 @"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='RadioButton'>
-                    <Setter Property='Cursor' Value='Hand'/><Setter Property='FocusVisualStyle' Value='{x:Null}'/>
+                    <Setter Property='Cursor' Value='Hand'/>
+                    <Setter Property='FocusVisualStyle'><Setter.Value><Style TargetType='Control'>
+                      <Setter Property='Template'><Setter.Value><ControlTemplate>
+                        <Border Width='40' Height='40' BorderThickness='2' CornerRadius='11'
+                                BorderBrush='{DynamicResource {x:Static SystemColors.HighlightBrushKey}}'/>
+                      </ControlTemplate></Setter.Value></Setter>
+                    </Style></Setter.Value></Setter>
                     <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='RadioButton'>
-                      <Grid><Border x:Name='bd' BorderBrush='Transparent' BorderThickness='1' Background='Transparent' CornerRadius='6'>
-                        <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/></Border>
-                        <Border x:Name='line' Width='16' Height='2' Background='{DynamicResource LW.Focus}' CornerRadius='1' VerticalAlignment='Bottom' Visibility='Hidden'/></Grid>
+                      <ControlTemplate.Resources>
+                        <TransformGroup x:Key='Raised'><ScaleTransform ScaleX='1.10' ScaleY='1.10'/><TranslateTransform Y='-2'/></TransformGroup>
+                        <TransformGroup x:Key='Pressed'><ScaleTransform ScaleX='0.97' ScaleY='0.97'/><TranslateTransform Y='1'/></TransformGroup>
+                        <DropShadowEffect x:Key='RestShadow' BlurRadius='2' ShadowDepth='1' Direction='270' Opacity='0.24'/>
+                        <DropShadowEffect x:Key='HoverShadow' BlurRadius='5' ShadowDepth='2.5' Direction='270' Opacity='0.40'/>
+                      </ControlTemplate.Resources>
+                      <Grid Background='Transparent'>
+                        <Grid x:Name='icon' Width='26' Height='26' RenderTransformOrigin='0.5,0.5'>
+                          <Border x:Name='selection' Margin='-3' CornerRadius='8' BorderThickness='1.5'
+                                  BorderBrush='{TemplateBinding BorderBrush}' Opacity='0.78' Visibility='Hidden'/>
+                          <Grid x:Name='face' Effect='{StaticResource RestShadow}'>
+                            <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/>
+                            <Border CornerRadius='5' BorderThickness='1' IsHitTestVisible='False'>
+                              <Border.BorderBrush><LinearGradientBrush StartPoint='0,0' EndPoint='0,1'>
+                                <GradientStop Color='#7FFFFFFF' Offset='0'/><GradientStop Color='#24000000' Offset='1'/>
+                              </LinearGradientBrush></Border.BorderBrush>
+                              <Border.Background><LinearGradientBrush StartPoint='0,0' EndPoint='0,1'>
+                                <GradientStop Color='#27FFFFFF' Offset='0'/><GradientStop Color='Transparent' Offset='0.55'/>
+                                <GradientStop Color='#11000000' Offset='1'/>
+                              </LinearGradientBrush></Border.Background>
+                            </Border>
+                          </Grid>
+                        </Grid>
+                      </Grid>
                       <ControlTemplate.Triggers>
-                        <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='bd' Property='Background' Value='{DynamicResource LW.Hover}'/></Trigger>
-                        <Trigger Property='IsChecked' Value='True'><Setter TargetName='line' Property='Visibility' Value='Visible'/></Trigger>
-                        <Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='bd' Property='BorderBrush' Value='{DynamicResource LW.Focus}'/></Trigger>
+                        <Trigger Property='IsChecked' Value='True'>
+                          <Setter TargetName='selection' Property='Visibility' Value='Visible'/>
+                        </Trigger>
+                        <Trigger Property='IsMouseOver' Value='True'>
+                          <Setter TargetName='icon' Property='RenderTransform' Value='{StaticResource Raised}'/>
+                          <Setter TargetName='face' Property='Effect' Value='{StaticResource HoverShadow}'/>
+                        </Trigger>
+                        <Trigger Property='IsPressed' Value='True'>
+                          <Setter TargetName='icon' Property='RenderTransform' Value='{StaticResource Pressed}'/>
+                          <Setter TargetName='face' Property='Effect' Value='{x:Null}'/>
+                        </Trigger>
                       </ControlTemplate.Triggers>
                     </ControlTemplate></Setter.Value></Setter></Style>");
             return tabStyle;

@@ -1,0 +1,79 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Styles.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="ProviderSelectionRim">#81616E74</SolidColorBrush>
+          <SolidColorBrush x:Key="ProviderKeyboardRim">#154F91</SolidColorBrush>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="ProviderSelectionRim">#BABAC9CD</SolidColorBrush>
+          <SolidColorBrush x:Key="ProviderKeyboardRim">#A2D7FF</SolidColorBrush>
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+      <LinearGradientBrush x:Key="ProviderIconEdge" StartPoint="35%,0%" EndPoint="65%,100%">
+        <GradientStop Color="#68FFFFFF" Offset="0"/>
+        <GradientStop Color="#14FFFFFF" Offset="0.48"/>
+        <GradientStop Color="#46000000" Offset="1"/>
+      </LinearGradientBrush>
+      <LinearGradientBrush x:Key="ProviderIconLight" StartPoint="30%,0%" EndPoint="70%,100%">
+        <GradientStop Color="#32FFFFFF" Offset="0"/>
+        <GradientStop Color="#00FFFFFF" Offset="0.5"/>
+        <GradientStop Color="#18000000" Offset="1"/>
+      </LinearGradientBrush>
+    </ResourceDictionary>
+  </Styles.Resources>
+
+  <Style Selector="TabStripItem.provider">
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="FocusAdorner" Value="{x:Null}"/>
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Panel Background="Transparent">
+          <Panel Name="Tile" Width="32" Height="32" HorizontalAlignment="Center" VerticalAlignment="Center"
+                 RenderTransform="translateY(0px) scale(1)">
+            <Panel.Transitions>
+              <Transitions>
+                <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.12" Easing="CubicEaseOut"/>
+              </Transitions>
+            </Panel.Transitions>
+            <Border Name="Selection" CornerRadius="10" BorderThickness="1.5"/>
+            <Border Name="Face" Width="26" Height="26" CornerRadius="7" BoxShadow="0 1 2 0 #40000000">
+              <Panel>
+                <Viewbox>
+                  <ContentPresenter Content="{TemplateBinding Content}"/>
+                </Viewbox>
+                <Border CornerRadius="7" BorderThickness="1" BorderBrush="{StaticResource ProviderIconEdge}"
+                        Background="{StaticResource ProviderIconLight}" IsHitTestVisible="False"/>
+              </Panel>
+            </Border>
+          </Panel>
+          <Border Name="KeyboardFocus" HorizontalAlignment="Center" VerticalAlignment="Center"
+                  Width="40" Height="39" CornerRadius="12" BorderThickness="2" IsHitTestVisible="False"/>
+        </Panel>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="TabStripItem.provider:selected /template/ Border#Selection">
+    <Setter Property="BorderBrush" Value="{DynamicResource ProviderSelectionRim}"/>
+  </Style>
+  <Style Selector="TabStripItem.provider:selected /template/ Border#Face">
+    <Setter Property="BoxShadow" Value="0 2 3 0 #57000000"/>
+  </Style>
+  <Style Selector="TabStripItem.provider:pointerover /template/ Panel#Tile">
+    <Setter Property="RenderTransform" Value="translateY(-2px) scale(1.12)"/>
+  </Style>
+  <Style Selector="TabStripItem.provider:pointerover /template/ Border#Face">
+    <Setter Property="BoxShadow" Value="0 3 5 0 #78000000"/>
+  </Style>
+  <Style Selector="TabStripItem.provider:pressed /template/ Panel#Tile">
+    <Setter Property="RenderTransform" Value="translateY(1px) scale(0.98)"/>
+  </Style>
+  <Style Selector="TabStripItem.provider:pressed /template/ Border#Face">
+    <Setter Property="BoxShadow" Value="0 1 1 0 #38000000"/>
+  </Style>
+  <Style Selector="TabStripItem.provider:focus-visible /template/ Border#KeyboardFocus">
+    <Setter Property="BorderBrush" Value="{DynamicResource ProviderKeyboardRim}"/>
+  </Style>
+</Styles>
