@@ -109,6 +109,10 @@ public class StateStoreTests
             File.WriteAllText(state.ConfigPath, "{");
             state.SavePosition(99, 99);
             Assert.Equal("{", File.ReadAllText(state.ConfigPath));
+            var restarted = new StateStore(directory.FullName);
+            Assert.Equal("{", File.ReadAllText(Assert.Single(Directory.GetFiles(directory.FullName, "state.json.corrupt-*"))));
+            restarted.SavePosition(99, 99);
+            Assert.Equal(99, new StateStore(directory.FullName).Left);
         }
         finally { directory.Delete(true); }
     }

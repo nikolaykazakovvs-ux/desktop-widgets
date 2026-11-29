@@ -75,7 +75,7 @@ namespace DesktopWidgets.Limits.Core.Claude
                 snap.Attention = true;
                 if (TryDesktopHistory(snap, "Claude Code не подключён. Показано последнее наблюдение приложения Claude."))
                     return snap;
-                return Fail(snap, SvcStatus.NoData, "нужен вход", "Войдите в Claude Code, чтобы увидеть лимиты подписки.");
+                return Fail(snap, SvcStatus.Error, "нужен вход", "Войдите в Claude Code, чтобы увидеть лимиты подписки.");
             }
 
             var r = runner.Run(new CliRequest { Exe = exe,

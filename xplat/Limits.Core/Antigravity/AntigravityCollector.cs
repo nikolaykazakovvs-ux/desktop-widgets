@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 using DesktopWidgets.Limits.Providers;
@@ -73,7 +72,8 @@ namespace DesktopWidgets.Limits.Core.Antigravity
             // Receipt is the source observation only for a confirmed fresh /usage result.
             DateTime completedAt = utcNow();
             snapshot.LastAttemptAt = completedAt;
-            if (AntigravityUsage.LoginRequired(reply.StdOut, reply.StdErr))
+            var parsed = AntigravityUsage.Parse(reply.StdOut);
+            if ((!reply.Ok || !parsed.Recognized) && AntigravityUsage.LoginRequired(reply.StdOut, reply.StdErr))
             {
                 creditsExecutable = null;
                 SetStatus(snapshot, SvcStatus.NoData, "нужен вход", "Войдите в Antigravity CLI с аккаунтом Google.");
@@ -87,7 +87,6 @@ namespace DesktopWidgets.Limits.Core.Antigravity
                 return;
             }
 
-            var parsed = AntigravityUsage.Parse(reply.StdOut);
             if (!parsed.Recognized)
             {
                 SetStatus(snapshot, SvcStatus.Error, "неизвестный ответ", "Antigravity CLI вернул нераспознанный ответ.");
@@ -151,10 +150,11 @@ namespace DesktopWidgets.Limits.Core.Antigravity
                 return;
             }
             creditsExecutable = null;
+            if (credits.Value <= 0) return;
             snapshot.Extras.Add(new ExtraItem
             {
                 Label = "AI-кредиты Google",
-                Value = credits.Value.ToString("#,0.##", CultureInfo.CurrentCulture),
+                Value = CreditStats.Number(credits.Value),
                 Accent = "info",
                 Tip = "Остаток AI-кредитов Google. Данные обновляются отдельно от лимитов моделей."
             });

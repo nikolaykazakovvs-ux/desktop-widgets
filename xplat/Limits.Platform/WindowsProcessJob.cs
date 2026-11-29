@@ -32,12 +32,9 @@ namespace DesktopWidgets.Limits.Platform
         static extern SafeFileHandle CreateJobObject(IntPtr attributes, IntPtr name);
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool SetInformationJobObject(SafeFileHandle job, int infoClass, ref ExtendedLimits info, uint length);
-        [DllImport("kernel32.dll", SetLastError = true)]
-        static extern bool AssignProcessToJobObject(SafeFileHandle job, SafeProcessHandle process);
-
         public static SafeFileHandle Create(int maximum)
         {
-            if (!OperatingSystem.IsWindows() || maximum <= 0) return null;
+            if (!OperatingSystem.IsWindows()) return null;
             var job = CreateJobObject(IntPtr.Zero, IntPtr.Zero);
             if (job.IsInvalid)
             {
@@ -47,19 +44,13 @@ namespace DesktopWidgets.Limits.Platform
             }
             const uint activeProcessLimit = 0x8, killOnJobClose = 0x2000;
             var info = new ExtendedLimits();
-            info.Basic.Flags = activeProcessLimit | killOnJobClose;
-            info.Basic.ActiveProcesses = checked((uint)maximum);
+            info.Basic.Flags = killOnJobClose | (maximum > 0 ? activeProcessLimit : 0);
+            info.Basic.ActiveProcesses = (uint)Math.Max(0, maximum);
             if (SetInformationJobObject(job, 9, ref info, (uint)Marshal.SizeOf<ExtendedLimits>())) return job;
             var failure = new Win32Exception();
             job.Dispose();
             throw failure;
         }
 
-        public static void Assign(SafeFileHandle job, Process process)
-        {
-            if (job == null || AssignProcessToJobObject(job, process.SafeHandle)) return;
-            var error = new Win32Exception();
-            if (!process.HasExited) throw error;
-        }
     }
 }

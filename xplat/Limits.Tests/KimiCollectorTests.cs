@@ -42,8 +42,10 @@ namespace DesktopWidgets.Limits.Tests
             Assert.Equal(SvcStatus.Ok, snap.Status);
             Assert.Equal(new[] { "web", "--json", "--host", "127.0.0.1", "--port", "0" }, runner.Request.Args);
             Assert.True(runner.Request.TerminateOnDispose);
-            Assert.True(runner.Stopped);
-            Assert.False(Directory.Exists(runner.Request.WorkingDirectory));
+            Assert.True(runner.Request.ReadOnlyStartupLine);
+            Assert.True(runner.Request.TimeoutMs >= 45000);
+            Assert.False(runner.Stopped);
+            Assert.True(Directory.Exists(runner.Request.WorkingDirectory));
             Assert.Equal(new[] { "/api/v1/oauth/usage", "/api/v1/oauth/userinfo" }, responder.RequestPaths);
             Assert.Equal(Observed, snap.DataTime);
             Assert.Equal(Observed.AddSeconds(1), snap.LastAttemptAt);
@@ -51,21 +53,30 @@ namespace DesktopWidgets.Limits.Tests
             Assert.Collection(snap.Bars,
                 b => AssertWindow(b, "subscription.code", "five_hour", 0),
                 b => AssertWindow(b, "subscription.shared", "month", 75));
-            Assert.Equal("$0 из $25", Assert.Single(snap.Extras).Value);
-            Assert.Equal("остаток · за месяц $5.50 из $25", snap.Extras[0].Detail);
+            Assert.Empty(snap.Extras);
             Assert.Collection(snap.Bars[1].Parts, p => Assert.Equal(21, p.Percent, 6), p => Assert.Equal(54, p.Percent, 6));
             object projection = QuotasProjection.ProjectProvider(snap);
             Assert.Equal("ok", Json.Get(projection, "status"));
             Assert.Equal(QuotasProjection.Stamp(Observed), Json.Get(projection, "measured_at"));
             Assert.DoesNotContain("synthetic-process-bearer", Json.Serialize(projection, false));
             Assert.DoesNotContain("Booster", Json.Serialize(projection, false));
+            var first = runner.Request;
+            responder.Enqueue(Usage);
+            responder.Enqueue("{}");
+            clock.Enqueue(Observed);
+            clock.Enqueue(Observed);
+            Assert.Equal(SvcStatus.Ok, collector.Collect(Service(), 2).Status);
+            Assert.Same(first, runner.Request);
+            collector.Dispose();
+            Assert.True(runner.Stopped);
+            Assert.False(Directory.Exists(first.WorkingDirectory));
         }
 
         [Theory]
-        [InlineData("""{"data":{"kind":"error","status":401}}""", null, "нет входа в CLI", "unavailable")]
-        [InlineData(Rejected, null, "нет входа в CLI", "unavailable")]
-        [InlineData("""{"data":{"kind":"error"}}""", """{"data":{"managed_provider":null}}""", "нет входа в CLI", "unavailable")]
-        [InlineData("""{"data":{"kind":"error"}}""", """{"data":{"managed_provider":{"status":"unauthenticated"},"models_ready":true}}""", "нет входа в CLI", "unavailable")]
+        [InlineData("""{"data":{"kind":"error","status":401}}""", null, "нет входа в CLI", "error")]
+        [InlineData(Rejected, null, "нет входа в CLI", "error")]
+        [InlineData("""{"data":{"kind":"error"}}""", """{"data":{"managed_provider":null}}""", "нет входа в CLI", "error")]
+        [InlineData("""{"data":{"kind":"error"}}""", """{"data":{"managed_provider":{"status":"unauthenticated"},"models_ready":true}}""", "нет входа в CLI", "error")]
         [InlineData("""{"data":{"kind":"error"}}""", """{"data":{"managed_provider":{"status":"authenticated"}}}""", "лимиты недоступны", "error")]
         [InlineData("""{"data":{"kind":"error"}}""", """{"data":{}}""", "лимиты недоступны", "error")]
         [InlineData("""{"data":{"kind":"ok","quota":{"usages":{"limit5h":{"usedRatio":1.5}}}}}""", null, "лимиты недоступны", "error")]
@@ -80,11 +91,11 @@ namespace DesktopWidgets.Limits.Tests
             Assert.Equal(status, snap.StatusText);
             Assert.Empty(snap.Bars);
             Assert.Null(snap.DataTime);
-            if (projected == "unavailable") Assert.Contains("Kimi Code CLI", snap.Message);
+            if (status == "нет входа в CLI") Assert.Contains("Kimi Code CLI", snap.Message);
             Assert.Equal(projected, Json.Get(QuotasProjection.ProjectProvider(snap), "status"));
             var paths = new List<string> { "/api/v1/oauth/usage" };
             if (auth != null) paths.Add("/api/v1/auth");
-            if (projected == "error") paths.Add("/api/v1/oauth/userinfo");
+            if (status != "нет входа в CLI") paths.Add("/api/v1/oauth/userinfo");
             Assert.Equal(paths, responder.RequestPaths);
         }
 
@@ -102,6 +113,20 @@ namespace DesktopWidgets.Limits.Tests
             Assert.Null(snap.AccountScope);
             Assert.Null(snap.AutoPlan);
             Assert.Equal("Антарес", snap.Plan);
+        }
+
+        [Fact]
+        public void RestartsAnExitedServerAndRemovesItsDirectory()
+        {
+            var runner = new Launcher(Ready);
+            using var http = new HttpClient(new Responder(Usage, "{}", Usage, "{}"));
+            using var collector = new KimiCollector(runner, runner, http, () => Observed);
+            Assert.Equal(SvcStatus.Ok, collector.Collect(Service(), 1).Status);
+            var old = runner.Request.WorkingDirectory;
+            runner.Stopped = true;
+            Assert.Equal(SvcStatus.Ok, collector.Collect(Service(), 2).Status);
+            Assert.NotEqual(old, runner.Request.WorkingDirectory);
+            Assert.False(Directory.Exists(old));
         }
 
         [Fact]
@@ -133,11 +158,13 @@ namespace DesktopWidgets.Limits.Tests
         {
             public CliRequest Request;
             public bool Stopped;
+            public bool IsAlive => !Stopped;
             public string Resolve(string configured, string name) => name;
             public CliResult Run(CliRequest request) => throw new NotSupportedException();
             public ICliSession Start(CliRequest request)
             {
                 Request = request;
+                Stopped = false;
                 return this;
             }
             public void WriteLine(string line) => throw new NotSupportedException();
@@ -150,6 +177,7 @@ namespace DesktopWidgets.Limits.Tests
         sealed class Responder(params string[] replies) : HttpMessageHandler
         {
             readonly Queue<string> pending = new Queue<string>(replies);
+            public void Enqueue(string reply) => pending.Enqueue(reply);
             public readonly List<string> RequestPaths = new List<string>();
 
             protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)

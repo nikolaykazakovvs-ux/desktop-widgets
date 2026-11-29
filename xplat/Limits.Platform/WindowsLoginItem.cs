@@ -9,6 +9,9 @@ namespace DesktopWidgets.Limits.Platform
     public sealed class WindowsLoginItem
     {
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+        internal static bool DisabledByExplorer(object value) => value is byte[] { Length: >= 4 } bytes && (bytes[0] & 1) != 0;
+
         // Independent from the legacy WPF widget's registration.
         const string ValueName = "DesktopWidgets.LimitsXplat";
         readonly string command;
@@ -30,7 +33,8 @@ namespace DesktopWidgets.Limits.Platform
                 try
                 {
                     using var key = Registry.CurrentUser.OpenSubKey(RunKey);
-                    return string.Equals(key?.GetValue(ValueName) as string, command, StringComparison.OrdinalIgnoreCase);
+                    using var approval = Registry.CurrentUser.OpenSubKey(ApprovedKey);
+                    return !DisabledByExplorer(approval?.GetValue(ValueName)) && string.Equals(key?.GetValue(ValueName) as string, command, StringComparison.OrdinalIgnoreCase);
                 }
                 catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException) { return null; }
             }
@@ -43,12 +47,14 @@ namespace DesktopWidgets.Limits.Platform
             {
                 using var key = Registry.CurrentUser.CreateSubKey(RunKey, writable: true);
                 if (key == null) return "Ключ автозапуска недоступен для записи.";
-                if (string.Equals(key.GetValue(ValueName) as string, command, StringComparison.OrdinalIgnoreCase))
+                if (IsEnabled == true)
                     key.DeleteValue(ValueName, throwOnMissingValue: false);
                 else
                 {
                     if (command.Length > 260) return "Windows допускает команду автозапуска длиной до 260 символов.";
                     key.SetValue(ValueName, command, RegistryValueKind.String);
+                    using var approval = Registry.CurrentUser.OpenSubKey(ApprovedKey, writable: true);
+                    if (DisabledByExplorer(approval?.GetValue(ValueName))) approval.DeleteValue(ValueName, false);
                 }
                 return null;
             }

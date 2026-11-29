@@ -71,7 +71,7 @@ namespace DesktopWidgets.Limits.Core
             DateTime? measured = null, attempted = null;
             foreach (var p in items)
             {
-                var m = Json.Time(p["measured_at"]); var a = Json.Time(p["last_attempt_at"]);
+                var m = Json.Time(p["measured_at"])?.ToUniversalTime(); var a = Json.Time(p["last_attempt_at"])?.ToUniversalTime();
                 if (m.HasValue && (!measured.HasValue || m.Value > measured.Value)) measured = m;
                 if (a.HasValue && (!attempted.HasValue || a.Value > attempted.Value)) attempted = a;
             }

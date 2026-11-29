@@ -77,12 +77,13 @@ namespace DesktopWidgets.Limits.Tests
                 File.WriteAllText(Path.Combine(directory.FullName, "child.cmd"), "@echo off\r\necho ok>" + marker + "\r\n");
                 File.WriteAllText(parent, "@echo off\r\nset /p gate=\r\n\"%ComSpec%\" /d /c child.cmd\r\necho done\r\n");
                 var runner = new ProcessRunner(new NullLog());
-                foreach (int limit in new[] { 1, 2 })
+                foreach (int limit in new[] { 1, 0, 2 })
                 {
+                    File.Delete(Path.Combine(directory.FullName, marker));
                     using var session = runner.Start(new CliRequest { Exe = parent, WorkingDirectory = directory.FullName, MaxProcesses = limit });
                     session.WriteLine("go");
                     Assert.Equal("done", session.ReadLine(10000, out _));
-                    Assert.Equal(limit == 2, File.Exists(Path.Combine(directory.FullName, marker)));
+                    Assert.Equal(limit != 1, File.Exists(Path.Combine(directory.FullName, marker)));
                 }
             }
             finally { directory.Delete(recursive: true); }
@@ -95,6 +96,63 @@ namespace DesktopWidgets.Limits.Tests
             string name = "missing-" + Guid.NewGuid().ToString("N");
             r.Resolve(null, name); r.Resolve(null, name); r.Resolve(null, name);
             Assert.Equal(1, r.Searches);
+        }
+
+        [Fact]
+        public void WindowsPathIncludesCurrentMachineAndUserPaths()
+        {
+            var paths = ProcessRunner.PathValues(target => target.ToString(), windows: true);
+            Assert.Equal(new[] { "Process", "Machine", "User" }, paths);
+        }
+
+        [Fact]
+        public void InstalledCliInANewUserPathIsAvailableAfterACachedMiss()
+        {
+            if (!OperatingSystem.IsWindows()) return;
+            var bin = Directory.CreateTempSubdirectory();
+            try
+            {
+                string userPath = null;
+                using var runner = new ProcessRunner(new NullLog(), target => target == EnvironmentVariableTarget.User ? userPath : null);
+                string name = "test-provider-" + Guid.NewGuid().ToString("N");
+                Assert.Null(runner.Resolve(null, name));
+                var cli = Path.Combine(bin.FullName, name + ".cmd");
+                var tools = Directory.CreateDirectory(Path.Combine(bin.FullName, "helpers"));
+                File.WriteAllText(Path.Combine(tools.FullName, "path-test-helper.cmd"), "@echo off\r\necho found-helper\r\n");
+                File.WriteAllText(cli, "@echo off\r\ncall path-test-helper.cmd\r\n");
+                userPath = bin.FullName + Path.PathSeparator + tools.FullName;
+                Assert.Equal(cli, runner.Resolve(null, name));
+                var reply = runner.Run(new CliRequest { Exe = cli });
+                Assert.True(reply.Ok);
+                Assert.Equal("found-helper", reply.StdOut.Trim());
+            }
+            finally { bin.Delete(true); }
+        }
+
+        [Fact]
+        public void TaskManagerDisabledRegistrationIsRecognized()
+        {
+            Assert.True(WindowsLoginItem.DisabledByExplorer(new byte[] { 3, 0, 0, 0 }));
+            Assert.False(WindowsLoginItem.DisabledByExplorer(new byte[] { 2, 0, 0, 0 }));
+            Assert.False(WindowsLoginItem.DisabledByExplorer(null));
+        }
+
+        [Fact]
+        public void FinderLookupAndTerminalUseThePollingProfile()
+        {
+            var home = Directory.CreateTempSubdirectory();
+            try
+            {
+                string bin = Path.Combine(home.FullName, ".nvm", "versions", "node", "v20.1.0", "bin");
+                Directory.CreateDirectory(bin);
+                Assert.Contains(bin, ProcessRunner.ManagerDirectories(home.FullName));
+                Assert.Contains("unset -m 'CLAUDE*' 'ANTHROPIC*'", MacCliLogin.ProfileSetup("claude", _ => "ignored"));
+                Assert.Equal("unset CODEX_HOME\n", MacCliLogin.ProfileSetup("codex", _ => null));
+                Assert.Equal("export KIMI_CODE_HOME='/tmp/with space'\n", MacCliLogin.ProfileSetup("kimi", _ => "/tmp/with space"));
+                Assert.True(AppPaths.WithinUnixRoot("/Users/me/TELEMETRY/test", "/Users/me/telemetry", mac: true));
+                Assert.False(AppPaths.WithinUnixRoot("/Users/me/telemetry2", "/Users/me/telemetry", mac: true));
+            }
+            finally { home.Delete(true); }
         }
 
         [Fact]
@@ -321,21 +379,25 @@ namespace DesktopWidgets.Limits.Tests
         }
 
         [Fact]
-        public void SecondWriterForSameFileRefuses()
+        public void SecondWriterPublishesPendingValueAfterOwnerExits()
         {
             string dir = NewDir();
             using var a = TelemetrySinks.Create(dir, fixture: true);
             a.Submit(t => "{}");
             Assert.True(WaitFor(() => a.PublishedCount == 1), a.LastError);
             using var b = TelemetrySinks.Create(dir, fixture: true);
+            b.Submit(_ => "{\"second\":true}");
             Assert.True(WaitFor(() => b.LastError == "writer_already_running"), b.LastError);
+            a.Dispose();
+            Assert.True(WaitFor(() => b.PublishedCount == 1), b.LastError);
+            Assert.Equal("{\"second\":true}", File.ReadAllText(b.TargetPath));
         }
 
         [Fact]
         public void FixtureCannotWriteIntoLiveDirectory()
         {
             Assert.ThrowsAny<ArgumentException>(() => TelemetrySinks.Create(AppPaths.StandardTelemetryDirectory(), fixture: true));
-            Assert.ThrowsAny<ArgumentException>(() => TelemetrySinks.Create(AppPaths.LocalTelemetryDirectory(), fixture: true));
+            Assert.Equal(Environment.GetEnvironmentVariable("DESKTOP_WIDGETS_TELEMETRY_DIR") ?? AppPaths.StandardTelemetryDirectory(), new AppPaths().TelemetryDirectory);
         }
 
         [Fact]
@@ -360,6 +422,36 @@ namespace DesktopWidgets.Limits.Tests
                 Assert.True(WaitFor(() => w.LastError == "access_denied"), w.LastError);
             }
             Assert.Equal("keep", File.ReadAllText(victim));
+        }
+
+        [Fact]
+        public void InvalidTelemetryDirectoryLeavesAnObservableInactivePublisher()
+        {
+            var log = new NullLog();
+            using var sink = TelemetrySinks.ForApp("relative", false, log);
+            Assert.Equal("invalid_directory", sink.LastError);
+            Assert.False(sink.Submit(_ => "{}"));
+            var options = DesktopWidgets.Limits.App.Options.Parse(new[] { "--telemetry-dir", "" });
+            using var empty = TelemetrySinks.ForApp(new AppPaths(options.TelemetryDir).TelemetryDirectory, false, log);
+            Assert.Equal("invalid_directory", empty.LastError);
+            Assert.Contains(log.Lines, line => line.Contains("invalid_directory"));
+        }
+
+        [Fact]
+        public void LatestObservationAndAttemptFollowUtcAcrossAutumnClockChange()
+        {
+            static string Provider(string id, string at)
+            {
+                var provider = QuotasProjection.EmptyProvider(id);
+                provider["measured_at"] = provider["last_attempt_at"] = at;
+                return Json.Serialize(provider, false);
+            }
+            // Kyiv 03:59 summer time and 03:01 winter time, in chronological order.
+            string[] providers = { Provider("kimi", "2026-10-25T00:59:00Z"), Provider("codex", "2026-10-25T01:01:00Z") };
+            var now = new DateTime(2026, 10, 25, 1, 2, 0, DateTimeKind.Utc);
+            var snapshot = Json.Parse(QuotasProjection.Serialize(providers, 60000, "live", now));
+            Assert.Equal("2026-10-25T01:01:00.000000Z", Json.Get(snapshot, "measured_at"));
+            Assert.Equal(Json.Get(snapshot, "measured_at"), Json.Get(snapshot, "last_attempt_at"));
         }
 
         [Fact]

@@ -24,12 +24,12 @@ namespace DesktopWidgets.Limits.Tests
             };
             var snapshot = Collect(runner, new TestLog());
 
-            Assert.Equal(SvcStatus.NoData, snapshot.Status);
+            Assert.Equal(SvcStatus.Error, snapshot.Status);
             Assert.Equal("нужен вход", snapshot.StatusText);
             Assert.Equal(ClaudeCollector.LoginAction, snapshot.ActionId);
             Assert.All(snapshot.Bars, bar => Assert.Null(bar.Used));
             Assert.DoesNotContain(runner.Requests, request => request.Args.Contains("/usage"));
-            Assert.Equal("unavailable", QuotasProjection.ProjectProvider(snapshot)["status"]);
+            Assert.Equal("error", QuotasProjection.ProjectProvider(snapshot)["status"]);
         }
 
         [Fact]

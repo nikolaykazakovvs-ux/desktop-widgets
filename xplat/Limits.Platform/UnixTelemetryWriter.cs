@@ -30,14 +30,20 @@ namespace DesktopWidgets.Limits.Platform
         readonly uint uid;
         Func<DateTime, string> pending;
         bool stopping;
-        volatile string lastError;
+        volatile string errorCode;
+        readonly Action<string> report;
+        string lastError
+        {
+            get => errorCode;
+            set { if (errorCode != value) { errorCode = value; report?.Invoke(value); } }
+        }
         long publishedCount;
 
         public string TargetPath { get; }
         public string LastError => lastError;
         public long PublishedCount => Interlocked.Read(ref publishedCount);
 
-        public UnixTelemetryWriter(string directoryPath, string fileName, string mode, int minIntervalMs = 1000)
+        public UnixTelemetryWriter(string directoryPath, string fileName, string mode, int minIntervalMs = 1000, Action<string> report = null)
         {
             if (fileName != "hardware-snapshot.json" && fileName != "quotas-snapshot.json") throw new ArgumentException("file_name");
             if (mode != "live" && mode != "fixture") throw new ArgumentException("mode");
@@ -51,7 +57,7 @@ namespace DesktopWidgets.Limits.Platform
             uid = UnixStat.EffectiveUid;
             if (mode == "fixture")
             {
-                var live = new List<string> { AppPaths.StandardTelemetryDirectory(), AppPaths.LocalTelemetryDirectory() };
+                var live = new List<string> { AppPaths.StandardTelemetryDirectory() };
                 string env = Environment.GetEnvironmentVariable("DESKTOP_WIDGETS_TELEMETRY_DIR");
                 if (!string.IsNullOrEmpty(env) && Path.IsPathRooted(env)) live.Add(env);
                 string canonical = Canonical(directory);
@@ -60,6 +66,7 @@ namespace DesktopWidgets.Limits.Platform
             }
             TargetPath = Path.Combine(directory, fileName);
             interval = minIntervalMs;
+            this.report = report;
             worker = new Thread(Run) { IsBackground = true, Name = "telemetry-writer", Priority = ThreadPriority.BelowNormal };
             worker.Start();
         }
@@ -78,6 +85,29 @@ namespace DesktopWidgets.Limits.Platform
 
         void Run()
         {
+            try
+            {
+                while (true)
+                {
+                    lock (gate) if (stopping) return;
+                    PublishUntilStopped();
+                    if (lastError != "writer_already_running") return;
+                    lock (gate)
+                    {
+                        if (stopping) return;
+                        Monitor.Wait(gate, 1000);
+                    }
+                }
+            }
+            finally
+            {
+                lock (gate) { stopping = true; pending = null; }
+                wake.Dispose();
+            }
+        }
+
+        void PublishUntilStopped()
+        {
             FileStream pathLock = null;
             try
             {
@@ -91,7 +121,8 @@ namespace DesktopWidgets.Limits.Platform
                     pathLock = new FileStream(lockPath, new FileStreamOptions { Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite,
                         Share = FileShare.None, UnixCreateMode = FileMode600 });
                 }
-                catch (IOException) { lastError = "writer_already_running"; return; }
+                catch (IOException ex) when (ex.HResult == (OperatingSystem.IsMacOS() ? 35 : 11)) { lastError = "writer_already_running"; return; }
+                PrivateFile.CleanTemps(directory, "." + Path.GetFileName(TargetPath), TimeSpan.Zero);
                 var clock = Stopwatch.StartNew();
                 long next = 0;
                 while (true)
@@ -121,9 +152,7 @@ namespace DesktopWidgets.Limits.Platform
             catch (Exception) { lastError = "publisher_start_failed"; }
             finally
             {
-                lock (gate) { stopping = true; pending = null; }
                 pathLock?.Dispose();
-                wake.Dispose();
             }
         }
 
@@ -205,11 +234,11 @@ namespace DesktopWidgets.Limits.Platform
         }
 
         static bool Within(string path, string root) =>
-            string.Equals(path, root, StringComparison.Ordinal) || path.StartsWith(root + "/", StringComparison.Ordinal);
+            AppPaths.WithinUnixRoot(path, root, OperatingSystem.IsMacOS());
 
         public void Dispose()
         {
-            lock (gate) { if (stopping) return; stopping = true; pending = null; wake.Set(); }
+            lock (gate) { if (stopping) return; stopping = true; pending = null; Monitor.PulseAll(gate); wake.Set(); }
             if (Thread.CurrentThread != worker) worker.Join(1500);
         }
     }

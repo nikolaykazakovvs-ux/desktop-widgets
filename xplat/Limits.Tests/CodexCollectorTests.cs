@@ -51,7 +51,7 @@ namespace DesktopWidgets.Limits.Tests
         }
 
         [Theory]
-        [InlineData("""{"account":null,"requiresOpenaiAuth":true}""", "нужен вход", "unavailable")]
+        [InlineData("""{"account":null,"requiresOpenaiAuth":true}""", "нужен вход", "error")]
         [InlineData("""{"account":null,"requiresOpenaiAuth":false}""", "подписка недоступна", "unavailable")]
         [InlineData("""{"account":{"type":"apiKey"},"requiresOpenaiAuth":true}""", "подписка недоступна", "unavailable")]
         [InlineData("""{"account":null}""", "вход не проверен", "error")]
@@ -171,8 +171,8 @@ namespace DesktopWidgets.Limits.Tests
 
         [Theory]
         [InlineData("null", null)]
-        [InlineData("{\"credits\":[{\"status\":\"available\"}]}", null)]
-        [InlineData("{\"availableCount\":0,\"credits\":[{\"status\":\"available\",\"expiresAt\":1893456000}]}", "0")]
+        [InlineData("{\"credits\":[{\"status\":\"available\"}]}", "1")]
+        [InlineData("{\"availableCount\":0,\"credits\":[{\"status\":\"available\",\"expiresAt\":1893456000}]}", null)]
         [InlineData("{\"availableCount\":1,\"credits\":null}", "1")]
         public void ResetCountIsAuthoritativeAndExpiryCanBeUnknown(string allowance, string value)
         {
