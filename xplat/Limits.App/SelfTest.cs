@@ -31,8 +31,6 @@ namespace DesktopWidgets.Limits.App
         }
 
         [DllImport("user32.dll")]
-        static extern bool SetCursorPos(int x, int y);
-        [DllImport("user32.dll")]
         static extern bool GetCursorPos(out System.Drawing.Point point);
 
         static async Task<bool> WaitFor(Func<bool> condition, int milliseconds)
@@ -46,9 +44,9 @@ namespace DesktopWidgets.Limits.App
             return condition();
         }
 
-        // Opt-in only in the isolated Windows GUI self-test. Exercise the real tray poller,
+        // Exercise the real tray poller in an isolated Windows fixture profile,
         // including its exit grace period, and put the cursor back even if a check fails.
-        static async Task<(string Status, string Detail)> CheckWindowsTrayPointer(App app, bool physical)
+        static async Task<(string Status, string Detail)> CheckWindowsTrayPointer(App app, bool physical, Dictionary<string, object> target = null)
         {
             System.Drawing.Rectangle icon = default;
             if (!physical)
@@ -57,38 +55,48 @@ namespace DesktopWidgets.Limits.App
                 icon = new System.Drawing.Rectangle(area.X + 40, area.Y, 24, 24);
                 app.TestTrayRectangle = icon;
             }
-            else if (!await WaitFor(() => app.WindowsHover.TryShellRectangle(out icon), 4500))
-                return ("unavailable", "Shell_NotifyIconGetRect did not return an icon rectangle.");
+            else
+            {
+                icon = await WaitForVisibleTrayIcon(app, target);
+            }
+            System.Drawing.Point original = default;
+            if (physical)
+            {
+                bool cursorAvailable = GetCursorPos(out original);
+                target["cursor_available"] = cursorAvailable;
+                if (icon.IsEmpty)
+                    return ("skipped", target["shell_rect"] == null
+                        ? "No Shell icon rectangle" + (cursorAvailable ? "." : " or desktop cursor.")
+                        : "No visible taskbar button matched the widget tooltip and Shell rectangle before the deadline.");
+                if (!cursorAvailable) return ("failed", "The identified icon could not be tested: no desktop cursor.");
+            }
             var center = new PixelPoint(icon.X + icon.Width / 2, icon.Y + icon.Height / 2);
             var screen = app.Card.Screens.ScreenFromPoint(center);
-            System.Drawing.Point original = default;
-            if (screen == null || !screen.Bounds.Contains(center) || (physical && !GetCursorPos(out original)))
-                return ("unavailable", "The notification area or system cursor is outside the input desktop.");
-
-            if (physical && await OverflowButtonReason(center) is { } overflow) return ("unavailable", overflow);
+            if (screen == null || !screen.Bounds.Contains(center))
+                return ("failed", "The identified tray target is outside the test screen.");
 
             var work = screen.WorkingArea;
             var corners = new[] { new PixelPoint(work.X + 3, work.Y + 3), new PixelPoint(work.Right - 4, work.Y + 3),
                 new PixelPoint(work.X + 3, work.Bottom - 4), new PixelPoint(work.Right - 4, work.Bottom - 4) };
             PixelPoint away = corners.OrderByDescending(p => Math.Abs(p.X - center.X) + Math.Abs(p.Y - center.Y)).First();
             bool cursorWasMoved = false;
-            bool Move(PixelPoint p)
+            async Task<bool> Move(PixelPoint p)
             {
                 if (!physical)
                 {
                     app.TestCursor = new System.Drawing.Point(p.X, p.Y);
                     return true;
                 }
-                if (!SetCursorPos(p.X, p.Y)) return false;
+                if (!MoveDesktopPointer(p.X, p.Y)) return false;
                 cursorWasMoved = true;
-                return GetCursorPos(out var actual) && actual.X == p.X && actual.Y == p.Y;
+                return await WaitFor(() => GetCursorPos(out var actual) && actual.X == p.X && actual.Y == p.Y, 500);
             }
             var card = app.Card;
             var state = app.State;
             var before = (card.Position, card.IsVisible, state.Left, state.Top, state.Hidden, state.SelectedProvider, state.Layout);
             try
             {
-                if (!Move(away)) return ("unavailable", "The runner does not allow positioning the desktop cursor.");
+                if (!await Move(away)) return ("failed", "The pointer did not reach the requested desktop coordinates.");
                 await Task.Delay(900);
                 if (app.VisiblePreview != null) return ("failed", "The preview stayed open away from the tray.");
                 if (physical)
@@ -102,18 +110,18 @@ namespace DesktopWidgets.Limits.App
                 }
                 else
                 {
-                    Move(center);
+                    await Move(center);
                     await Task.Delay(650);
                     if (app.VisiblePreview != null) return ("failed", "A rectangle without an icon callback opened the preview.");
                     // Replay Explorer's addressed move on this application's own tray window.
                     if (!PostMessage(app.WindowsHover.Owner, 0x0800, 1, 0x0200)) return ("failed", "Tray callback could not be posted.");
                 }
-                if (!Move(center)) return ("failed", "The cursor was available but did not reach the notification icon.");
+                if (!await Move(center)) return ("failed", "The cursor was available but did not reach the notification icon.");
                 // Explorer may still be publishing the icon when we first enter its rectangle.
                 // A second real move inside it requests fresh hit testing without faking its callback.
                 if (physical && !await WaitFor(() => app.VisiblePreview != null, 900) && icon.Width > 2)
                 {
-                    if (!Move(new PixelPoint(center.X + 1, center.Y))) return ("failed", "Cannot move within the notification icon.");
+                    if (!await Move(new PixelPoint(center.X + 1, center.Y))) return ("failed", "Cannot move within the notification icon.");
                 }
                 if (!await WaitFor(() => app.VisiblePreview != null, 4000)) return ("failed", "Hovering the icon did not open the preview: " + icon);
 
@@ -121,20 +129,20 @@ namespace DesktopWidgets.Limits.App
                 SaveScreenshot(preview, Path.Combine(Program.Options.SelfTestDir, "tray-preview.png"));
                 var bounds = preview.PixelBounds();
                 var inside = new PixelPoint(bounds.X + bounds.W / 2, bounds.Y + Math.Min(24, bounds.H / 2));
-                if (icon.Contains(inside.X, inside.Y) || !Move(inside)) return ("failed", "The pointer could not enter the independent preview.");
+                if (icon.Contains(inside.X, inside.Y) || !await Move(inside)) return ("failed", "The pointer could not enter the independent preview.");
                 await Task.Delay(1100);
                 if (app.VisiblePreview != preview || app.VisiblePreview.TryGetPlatformHandle()?.Handle == card.TryGetPlatformHandle()?.Handle)
                     return ("failed", "Moving into the preview did not keep its own window visible.");
                 if (!PostMessage(app.WindowsHover.Owner, 0x0800, 1, 0x0204) ||
                     !await WaitFor(() => app.VisiblePreview == null, 1200))
                     return ("failed", "Addressed right-button-down left the preview open.");
-                if (!Move(away)) return ("failed", "Cannot leave the icon.");
+                if (!await Move(away)) return ("failed", "Cannot leave the icon.");
                 await Task.Delay(350);
-                if (!Move(center)) return ("failed", "Cannot reenter the icon.");
+                if (!await Move(center)) return ("failed", "Cannot reenter the icon.");
                 if (!physical) PostMessage(app.WindowsHover.Owner, 0x0800, 1, 0x0200);
                 if (!await WaitFor(() => app.VisiblePreview != null, 3000))
                     return ("failed", "Preview did not recover after right click.");
-                if (!Move(away) || !await WaitFor(() => app.VisiblePreview == null, 4000))
+                if (!await Move(away) || !await WaitFor(() => app.VisiblePreview == null, 4000))
                     return ("failed", "Leaving the preview did not dismiss it.");
                 if (before != (card.Position, card.IsVisible, state.Left, state.Top, state.Hidden, state.SelectedProvider, state.Layout))
                     return ("failed", "Persistent desktop state changed during tray hover.");
@@ -144,29 +152,8 @@ namespace DesktopWidgets.Limits.App
             {
                 app.TestCursor = null;
                 app.TestTrayRectangle = null;
-                if (cursorWasMoved && !SetCursorPos(original.X, original.Y)) throw new IOException("Failed to restore the test cursor.");
+                if (cursorWasMoved && !await Move(new PixelPoint(original.X, original.Y))) throw new IOException("Failed to restore the test cursor.");
             }
-        }
-
-        static async Task<string> OverflowButtonReason(PixelPoint center)
-        {
-            string script = Environment.GetEnvironmentVariable("LIMITS_SELFTEST_TRAY_TARGET_PROBE");
-            if (string.IsNullOrEmpty(script)) return null;
-            var start = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
-            foreach (string arg in new[] { "-NoProfile", "-NonInteractive", "-File", script, center.X.ToString(), center.Y.ToString() })
-                start.ArgumentList.Add(arg);
-            using var process = Process.Start(start);
-            var output = process.StandardOutput.ReadToEndAsync();
-            using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(6));
-            try { await process.WaitForExitAsync(timeout.Token); }
-            catch (OperationCanceledException)
-            {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync();
-                return null; // An unidentified rectangle still requires the pointer test.
-            }
-            string detail = (await output).Trim();
-            return process.ExitCode == 10 && detail.Length > 0 ? detail : null;
         }
 
         [DllImport("user32.dll")] static extern bool PostMessage(nint hwnd, uint message, nint wParam, nint lParam);
@@ -273,15 +260,20 @@ namespace DesktopWidgets.Limits.App
                 }
 
                 await Task.Delay(500);
-                if (OperatingSystem.IsWindows() && o.FixtureUsage != null && Environment.GetEnvironmentVariable("LIMITS_SELFTEST_TRAY_HOVER") == "1")
+                if (OperatingSystem.IsWindows() && o.FixtureUsage != null)
                 {
                     var replay = await CheckWindowsTrayPointer(app, false);
                     Check("windows_tray_replay", replay.Status == "passed", replay.Detail);
                     if (Environment.GetEnvironmentVariable("LIMITS_SELFTEST_PHYSICAL_POINTER") == "1")
                     {
-                        var hover = await CheckWindowsTrayPointer(app, true);
-                        report["windows_tray_hover"] = new Dictionary<string, object> { { "status", hover.Status == "unavailable" ? "skipped" : hover.Status }, { "detail", hover.Detail } };
-                        if (hover.Status != "unavailable") Check("windows_tray_pointer", hover.Status == "passed", hover.Detail);
+                        var target = new Dictionary<string, object>();
+                        report["windows_tray_hover"] = target;
+                        int movesBefore = app.WindowsHover.IconMoveCount;
+                        var hover = await CheckWindowsTrayPointer(app, true, target);
+                        target["icon_move_messages"] = app.WindowsHover.IconMoveCount - movesBefore;
+                        target["status"] = hover.Status;
+                        target["detail"] = hover.Detail;
+                        if (hover.Status != "skipped") Check("windows_tray_pointer", hover.Status == "passed", hover.Detail);
                     }
                 }
                 if (OperatingSystem.IsWindows() && o.FixtureUsage != null &&

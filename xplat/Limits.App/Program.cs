@@ -77,7 +77,7 @@ namespace DesktopWidgets.Limits.App
                 if (Options.ImportWpfDirectory != null)
                 {
                     try { LegacyPreferences.Import(Options.ImportWpfDirectory, paths.ConfigDirectory); }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
                     {
                         Console.Error.WriteLine(ex.Message);
                         return 2;

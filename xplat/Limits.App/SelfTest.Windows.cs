@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using Avalonia.VisualTree;
 using DesktopWidgets.Limits.Core;
 using DesktopWidgets.Limits.Menu;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
@@ -78,14 +79,59 @@ namespace DesktopWidgets.Limits.App
             return (closed, color);
         }
 
+        static nint VisibleMenuPopup(uint thread)
+        {
+            nint popup = 0;
+            while ((popup = FindWindowEx(0, popup, "#32768", null)) != 0)
+                if (GetWindowThreadProcessId(popup, out _) == thread && IsWindowVisible(popup)) return popup;
+            return 0;
+        }
+
+        // Read and select the first item in the actual TrackPopupMenuEx modal loop.
+        static async Task<(string Label, bool Applied)> SelectFirstTrayItem(App app, bool expectVisible)
+        {
+            nint owner = app.WindowsHover.Owner;
+            uint thread = GetWindowThreadProcessId(owner, out _);
+            string label = null;
+            var selection = Task.Run(async () =>
+            {
+                try
+                {
+                    nint popup = 0;
+                    if (!await WaitFor(() => (popup = VisibleMenuPopup(thread)) != 0, 2500) ||
+                        SendMessageTimeout(popup, 0x01e1, 0, 0, 2, 700, out var menu) == 0 || menu == 0)
+                        return false; // MN_GETHMENU
+                    var text = new StringBuilder(128);
+                    const uint byPosition = 0x400;
+                    if (GetMenuString(menu, 0, text, text.Capacity, byPosition) == 0) return false;
+                    label = text.ToString();
+                    await Task.Delay(500); // Let the deactivation grace expire while the menu is open.
+                    bool Highlighted()
+                    {
+                        uint state = GetMenuState(menu, 0, byPosition);
+                        return state != uint.MaxValue && (state & 0x80) != 0;
+                    }
+                    if (!Highlighted() && (!PostMessage(owner, 0x0100, 0x28, 0x00500001) || !await WaitFor(Highlighted, 800)))
+                        return false; // VK_DOWN
+                    return PostMessage(owner, 0x0100, 0x0d, 0x001c0001) && await WaitFor(() => VisibleMenuPopup(thread) == 0, 1500);
+                }
+                finally { PostMessage(owner, 0x001f, 0, 0); } // Release a stuck menu on probe failure.
+            });
+            PostMessage(owner, 0x0800, 1, 0x0205);
+            bool applied = await selection && app.Card.IsVisible == expectVisible && app.State.Hidden == !expectVisible;
+            return (label, applied);
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetMenuString(nint menu, uint item, StringBuilder text, int size, uint flags);
+        [DllImport("user32.dll")] static extern uint GetMenuState(nint menu, uint item, uint flags);
+
         // WM_PRINT into our own DC works on the private desktop too. Sample the menu
         // gutter between the glyphs. Only inspect the popup on the widget's UI thread.
         static int MenuBackground(uint thread)
         {
-            nint popup = 0;
-            while ((popup = FindWindowEx(0, popup, "#32768", null)) != 0)
+            nint popup = VisibleMenuPopup(thread);
+            if (popup != 0)
             {
-                if (GetWindowThreadProcessId(popup, out _) != thread || !IsWindowVisible(popup)) continue;
                 nint dc = CreateCompatibleDC(0);
                 nint bitmap = CreateBitmap(120, 48, 1, 32, 0);
                 nint old = SelectObject(dc, bitmap);
@@ -116,6 +162,26 @@ namespace DesktopWidgets.Limits.App
             var original = app.RequestedThemeVariant;
             try
             {
+                var card = app.Card;
+                bool topmost = card.Topmost;
+                try
+                {
+                    card.SetTopmost(false);
+                    nint handle = card.TryGetPlatformHandle().Handle;
+                    // Address the widget only. Deactivation immediately before opening the
+                    // menu gives it a Hide action that must survive the modal delay.
+                    PostMessage(handle, 0x0006, 1, 0); // WM_ACTIVATE/WA_ACTIVE
+                    PostMessage(handle, 0x0006, 0, 0); // WM_ACTIVATE/WA_INACTIVE
+                    var hide = await SelectFirstTrayItem(app, false);
+                    var show = await SelectFirstTrayItem(app, true);
+                    check("windows_native_tray_menu_matches_label", hide.Label == "Скрыть виджет" && hide.Applied &&
+                        show.Label == "Показать виджет" && show.Applied, $"hide={hide}, show={show}");
+                }
+                finally
+                {
+                    card.SetTopmost(topmost);
+                    if (!card.IsVisible) app.ShowCard();
+                }
                 app.RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Light;
                 var light = await CheckMenuEscape(app);
                 app.RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark;

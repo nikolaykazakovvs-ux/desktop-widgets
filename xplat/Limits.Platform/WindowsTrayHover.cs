@@ -29,6 +29,7 @@ namespace DesktopWidgets.Limits.Platform
         }
 
         public nint Owner => owner;
+        public int IconMoveCount { get; private set; }
 
         public bool TrySample(out Rectangle tray, out Point cursor)
         {
@@ -82,6 +83,7 @@ namespace DesktopWidgets.Limits.Platform
                 switch ((int)lParam)
                 {
                     case 0x0200: // WM_MOUSEMOVE from our icon, never the chevron
+                        IconMoveCount++;
                         TryRectangle(hwnd, out witnessed);
                         break;
                     case 0x0204: // WM_RBUTTONDOWN
