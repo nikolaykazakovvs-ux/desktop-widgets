@@ -123,9 +123,10 @@ namespace DesktopWidgets.Limits.App
                     return;
                 default: return;
             }
-            tabs.SelectedIndex = index;
             var active = (TabStripItem)tabs.Items[index];
+            // Focus first so selection callbacks preserve the keyboard focus cue.
             active.Focus(NavigationMethod.Directional);
+            tabs.SelectedIndex = index;
             active.BringIntoView();
             e.Handled = true;
         }
