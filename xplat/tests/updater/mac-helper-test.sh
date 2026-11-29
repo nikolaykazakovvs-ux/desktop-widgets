@@ -51,7 +51,8 @@ NEW
 }
 run_helper() {
     result=0
-    /bin/bash "$stage/apply.sh" "$stage" "$parent" "$install" "$next" "$target/log" "$stage/health" 1.1.0 "$1" || result=$?
+    local mode=$1; shift
+    /bin/bash "$stage/apply.sh" "$stage" "$parent" "$install" "$next" "$target/log" "$stage/health" 1.1.0 "$mode" "$@" || result=$?
 }
 stop_child() {
     local pid
@@ -59,7 +60,7 @@ stop_child() {
     [[ -n "$pid" ]] && kill "$pid"
 }
 for protected in 0 1; do
-  for outcome in success rollback interrupt confirmed; do
+  for outcome in success rollback interrupt confirmed recover-failed; do
     export protected outcome
     target="$root/$protected-$outcome"
     stage="$target/staging/1.1.0"
@@ -81,7 +82,7 @@ OLD
     sleep .01 & parent=$!
     wait "$parent"
     transactions=1
-    if [[ "$outcome" == interrupt ]]; then
+    if [[ "$outcome" == interrupt || "$outcome" == recover-failed ]]; then
         sed '/^: > "\$reserved\/ready"/i\
 kill -KILL $$' "$stage/mac-files.sh" > "$stage/fault.sh"
         cp "$stage/mac-files.sh" "$target/clean.sh"
@@ -89,7 +90,19 @@ kill -KILL $$' "$stage/mac-files.sh" > "$stage/fault.sh"
         run_helper install
         [[ $result != 0 && -d "$install.bak" && -d "$stage" ]]
         cp "$target/clean.sh" "$stage/mac-files.sh"
-        run_helper recover
+        if [[ "$outcome" == recover-failed ]]; then
+            echo '# locally changed' >> "$install/Contents/MacOS/LimitsXplat"
+            run_helper recover 0 --apply-update-zip "$target/archive.zip"
+            [[ $result != 0 && -d "$install.update-lock" && -f "$stage/mac-files.sh" ]]
+            [[ $(git hash-object "$install.bak/Contents/MacOS/LimitsXplat") == "$original" ]]
+            for ((i=0; i<50; i++)); do [[ -s "$restarted" ]] && break; sleep .1; done
+            kill "$(cat "$restarted")"
+            grep -q 'Подпись установленного приложения' "$stage/recovery-attempt"
+            [[ $(wc -l < "$MAC_TEST_PROMPTS") -eq $((protected * 2)) ]]
+            echo "PASS simulated macOS failed recovery retained backup and resumed widget, protected=$protected"
+            continue
+        fi
+        run_helper recover 0
         [[ $result == 0 && $(git hash-object "$install/Contents/MacOS/LimitsXplat") == "$original" ]]
         for ((i=0; i<50; i++)); do [[ -s "$restarted" ]] && break; sleep .1; done
         kill "$(cat "$restarted")"
@@ -105,7 +118,7 @@ kill -KILL $$' "$target/clean.sh" > "$stage/mac-files.sh"
         [[ $result != 0 && -e "$stage/health" && -d "$install.bak" ]]
         kill "$(cat "$stage/child.pid")"
         cp "$target/clean.sh" "$stage/mac-files.sh"
-        run_helper recover
+        run_helper recover 0
         [[ $result == 0 && ! -e "$stage" && ! -e "$install.bak" && ! -e "$install.update-lock" ]]
         [[ $(git hash-object "$install/Contents/MacOS/LimitsXplat") == "$candidate" ]]
         for ((i=0; i<50; i++)); do [[ -s "$restarted" ]] && break; sleep .1; done

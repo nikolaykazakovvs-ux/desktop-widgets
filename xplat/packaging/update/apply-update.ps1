@@ -48,6 +48,7 @@ try {
     $parentProcess = Get-Process -Id $plan.parent -ErrorAction SilentlyContinue
     [IO.File]::WriteAllText((Join-Path $stage 'waiting'), '')
     if ($parentProcess -and !$parentProcess.WaitForExit(30000)) { throw 'Parent did not exit within 30 seconds.' }
+    $resume = $Recover
     $elevate = $false
     $probe = Join-Path $plan.install ('.limits-write-' + [guid]::NewGuid())
     try { [IO.File]::Open($probe, 'CreateNew', 'Write', 'None').Dispose(); [IO.File]::Delete($probe) }
@@ -59,7 +60,7 @@ try {
             [IO.File]::ReadAllText($plan.marker) -ceq "$([IO.File]::ReadAllText($childFile)) $($plan.version)"
         if ($confirmed) { Phase 'recover-confirmed' } else { Phase 'rollback' }
         Log 'Восстановление прерванного обновления завершено.'
-        $resume = $true
+        if ($recovery.retry) { $plan.restart = @($plan.restart) + @($recovery.retry) }
         return
     }
     Phase 'install'
@@ -79,6 +80,9 @@ try {
     Log "Установлена версия $($plan.version). PID=$($child.Id)"
 } catch {
     $reason = $_.Exception.Message
+    if ($Recover) {
+        [IO.File]::WriteAllText((Join-Path $stage 'recovery-attempt'), $reason, $utf8)
+    }
     Log "Ошибка обновления: $reason"
     if ($healthy -or $Recover) { exit 1 }
     if ($applied) {
@@ -90,8 +94,12 @@ try {
         $restartPrevious = $true
     }
 } finally {
-    if (!(Test-Path -LiteralPath $backup) -and [IO.Directory]::GetParent($stage).Name -eq 'staging') {
-        [IO.Directory]::Delete($stage, $true)
+    if (!($Recover -and $reason) -and !(Test-Path -LiteralPath $backup) -and [IO.Directory]::GetParent($stage).Name -eq 'staging') {
+        try { [IO.Directory]::Delete($stage, $true) }
+        catch {
+            if (!$resume) { throw }
+            Write-Warning "Не удалось удалить каталог подготовки: $($_.Exception.Message)"
+        }
     }
     $mutex.ReleaseMutex()
     $mutex.Dispose()
@@ -100,7 +108,9 @@ try {
         Log "Запущена прежняя версия: $reason PID=$($previous.Id)"
     }
     if ($resume) {
+        if ($reason -and ![IO.File]::Exists($exe)) { $exe = Join-Path $backup 'original/LimitsXplat.exe' }
         $restored = Launch $false
-        Log "Продолжена работа после восстановления. PID=$($restored.Id)"
+        if ($reason) { Log "Восстановление не удалось: $reason PID=$($restored.Id)" }
+        else { Log "Продолжена работа после восстановления. PID=$($restored.Id)" }
     }
 }

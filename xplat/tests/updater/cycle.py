@@ -120,6 +120,39 @@ def cycle(root, n, next_zip, current, following, case):
     pid = None
     try:
         successful = case in ("success", "slow", "recover", "recover-retry", "confirmed")
+        if case == "recover-failed":
+            stage = interrupted_install(config, install, next_zip, False)
+            backup = install / ".limits-update-backup"
+            identity = (backup / "transaction").read_bytes()
+            saved = digest(backup / "original/LimitsXplat.exe")
+            (install / "LICENSE.txt").write_bytes(b"unexpected local edit")
+            owner = subprocess.Popen([exe, *profile_args], env=env)
+            assert owner.wait(timeout=30) == 0, "Startup did not hand off recovery"
+            # ReportUpdate runs in the resumed GUI after it declines another automatic attempt.
+            def wait_for_diagnostic(offset):
+                deadline = time.monotonic() + 25
+                text = ""
+                while time.monotonic() < deadline:
+                    text = log.read_text(encoding="utf-8-sig")[offset:] if log.exists() else ""
+                    if re.search(r"Ошибка восстановления: .*SHA-256 mismatch: .*LICENSE\.txt", text):
+                        return text
+                    time.sleep(.1)
+                raise AssertionError("No running widget reported the recovery failure: " + text)
+
+            text = wait_for_diagnostic(0)
+            pid = int(re.search(r"PID=(\d+)", text)[1])
+            assert fixture_process(pid, exe, stop=True)
+            pid = None
+            handoff = (stage / "recovery.json").read_bytes()
+            offset = len(log.read_text(encoding="utf-8-sig"))
+            owner = subprocess.Popen([exe, *profile_args], env=env)
+            wait_for_diagnostic(offset)
+            assert owner.poll() is None and (stage / "recovery.json").read_bytes() == handoff
+            assert (backup / "transaction").read_bytes() == identity and digest(backup / "original/LimitsXplat.exe") == saved
+            assert (stage / "plan.json").is_file() and (stage / "payload/LimitsXplat.exe").is_file()
+            assert (install / "LICENSE.txt").read_bytes() == b"unexpected local edit"
+            print("PASS recover-failed: widget resumed, next startup stayed running, backup and staging retained", flush=True)
+            return
         if case in ("recover", "recover-retry", "confirmed"):
             stage = interrupted_install(config, install, next_zip, case == "confirmed")
             if case == "recover-retry":
@@ -238,6 +271,6 @@ if __name__ == "__main__":
         package(next_zip, args.rid, following)
     cases = ["checksum", "probe", "rollback", "success", "slow"]
     if WINDOWS:
-        cases += ["recover", "recover-retry", "confirmed"]
+        cases += ["recover", "recover-retry", "confirmed", "recover-failed"]
     for case in cases:
         cycle(root / case, args.archive.resolve(), next_zip.resolve(), current, following, case)

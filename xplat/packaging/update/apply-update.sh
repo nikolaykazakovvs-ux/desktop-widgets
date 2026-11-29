@@ -13,6 +13,24 @@ printf '%s' "$$" > "$stage/waiting"
 for ((i=0; i<150; i++)); do kill -0 "$parent" 2>/dev/null || break; sleep .2; done
 if kill -0 "$parent" 2>/dev/null; then log_line 'Истекло время ожидания завершения приложения.'; exit 1; fi
 
+if [[ "$mode" != install ]]; then
+    # Only successful recovery may continue a pending archive installation.
+    profile_count=$1; shift
+    resume_on_error() {
+        local rc=$? detail
+        (( rc )) || return 0
+        detail=$(tail -n 1 "$stage/recovery.stderr" 2>/dev/null) || detail=
+        detail="Сбой восстановления $version (код $rc)${detail:+: $detail}"
+        printf '%s\n' "$detail" > "$stage/recovery-attempt" || true
+        log_line "$detail" || true
+        /bin/rm -f "$stage/waiting" || true
+        [[ -x "$exe" ]] || exe="$install.bak/Contents/MacOS/LimitsXplat"
+        launch "$@"
+    }
+    trap 'resume_on_error "${@:1:profile_count}"' EXIT
+    exec 2>"$stage/recovery.stderr"
+fi
+
 code=$(cat "$stage/mac-files.sh")
 args=(/bin/bash -c "$code" limits-files "$mode" "$install" "$bundle" "$marker" "$version" "$stage" "$$")
 if [[ -w ${install%/*} ]]; then
@@ -49,6 +67,13 @@ if [[ "$mode" == install ]]; then
 fi
 result=0
 wait "$worker" || result=$?
+if [[ "$mode" != install ]]; then
+    (( ! result )) || exit "$result"
+    if [[ -e "$reserved" || -e "$install.bak" ]]; then
+        echo 'Помощник оставил незавершённую транзакцию.' >&2
+        exit 1
+    fi
+fi
 if (( result )); then log_line "Ошибка обновления $version (код $result)."; fi
 if [[ ! -e "$reserved" && ! -e "$install.bak" ]]; then
     [[ ${stage%/*} == */staging ]] && /bin/rm -rf "$stage"

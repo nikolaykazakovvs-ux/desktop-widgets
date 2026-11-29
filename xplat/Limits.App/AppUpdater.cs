@@ -113,7 +113,7 @@ internal sealed partial class AppUpdater(AppPaths paths, Options options)
         Directory.CreateDirectory(staging);
         var stage = Path.Combine(staging, asset?.Version ?? "local-" + Guid.NewGuid().ToString("N"));
         using var gate = new FileStream(Path.Combine(Updates, "prepare.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        if (await Recover(install, local, suppliedHash ?? asset?.Sha256, confirm)) return;
+        if (await Recover(install, local, suppliedHash ?? asset?.Sha256, confirm, manualRetry: canApply == null)) return;
         if (Directory.Exists(stage)) throw new IOException("Каталог занят другой установкой: " + stage);
         Directory.CreateDirectory(stage);
         bool handedOff = false;

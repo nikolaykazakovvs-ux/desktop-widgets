@@ -138,7 +138,7 @@ namespace DesktopWidgets.Limits.App
             {
                 WidgetCommand.Updates when available != null => $"Обновления · доступна {available.Version}",
                 WidgetCommand.InstallUpdate when available != null => $"Установить {available.Version}",
-                WidgetCommand.UpdateStatus => updateStatus ?? $"Установлена {AppUpdater.Version}",
+                WidgetCommand.UpdateStatus => updater?.RecoveryFailure ?? updateStatus ?? $"Установлена {AppUpdater.Version}",
                 WidgetCommand.Opacity => entry.Label + $" · {State.BackgroundOpacity * 100:0}%",
                 WidgetCommand.Scale => entry.Label + $" · {State.Scale * 100:0}%",
                 WidgetCommand.LaunchAtLogin when registration == MacLoginItem.Registration.RequiresApproval =>

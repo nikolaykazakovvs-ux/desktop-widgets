@@ -14,6 +14,7 @@ namespace DesktopWidgets.Limits.App;
 
 internal sealed partial class AppUpdater
 {
+    public string RecoveryFailure { get; private set; }
     static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     static string InstallFor(string exe)
@@ -63,7 +64,7 @@ internal sealed partial class AppUpdater
     static bool StageName(string name) => ReleaseAsset.IsStable(name) ||
         (name.StartsWith("local-", StringComparison.Ordinal) && Guid.TryParseExact(name[6..], "N", out _));
 
-    async Task<bool> Recover(string install, string local, string suppliedHash, Func<string, Task<bool>> confirm = null)
+    async Task<bool> Recover(string install, string local, string suppliedHash, Func<string, Task<bool>> confirm = null, bool manualRetry = false)
     {
         string staging = Path.Combine(Updates, "staging");
         var stages = new DirectoryInfo(staging);
@@ -133,9 +134,18 @@ internal sealed partial class AppUpdater
         if (interrupted && transaction == null)
             throw new IOException("Не удалось связать резервную копию с описью обновления. Копия сохранена: " + backup);
         foreach (var dir in abandoned) dir.Delete(true);
+        RecoveryFailure = null;
         if (transaction == null) return false;
 
+        string attempt = Path.Combine(transaction, "recovery-attempt");
+        if (!manualRetry && File.Exists(attempt))
+        {
+            string reason = File.ReadAllText(attempt).Trim();
+            RecoveryFailure = "Ошибка восстановления: " + reason;
+            throw new IOException(reason);
+        }
         var restart = RestartArgs();
+        var retry = new List<string>();
         if (local != null && !await AlreadyConfirmed(transaction, marker, local))
         {
             if (suppliedHash == null && confirm != null)
@@ -143,22 +153,31 @@ internal sealed partial class AppUpdater
                 suppliedHash = await Task.Run(() => PackageInventory.Hash(local));
                 if (!await confirm(suppliedHash)) throw new OperationCanceledException("Установка отменена.");
             }
-            restart.AddRange(["--apply-update-zip", local]);
-            if (suppliedHash != null) restart.AddRange(["--sha256", suppliedHash]);
+            retry.AddRange(["--apply-update-zip", local]);
+            if (suppliedHash != null) retry.AddRange(["--sha256", suppliedHash]);
         }
         File.Delete(Path.Combine(transaction, "waiting"));
-        if (Mac)
-            StartMac(transaction, install, Path.Combine(transaction, "payload", PackageInventory.MacBundle), marker,
-                Path.GetFileName(transaction), restart, legacy ? "legacy" : "recover");
-        else
+        File.WriteAllText(attempt, "Предыдущая попытка прервана. Повторите установку вручную.");
+        try
         {
-            await File.WriteAllTextAsync(Path.Combine(transaction, "recovery.json"),
-                JsonSerializer.Serialize(new { parent = Environment.ProcessId, restart }));
-            Resource("apply-update.ps1", Path.Combine(transaction, "apply-update.ps1"));
-            Resource("replace-files.ps1", Path.Combine(transaction, "replace-files.ps1"));
-            UpdateLauncher.StartWindows(transaction, recover: true);
+            if (Mac)
+                StartMac(transaction, install, Path.Combine(transaction, "payload", PackageInventory.MacBundle), marker,
+                    Path.GetFileName(transaction), [restart.Count.ToString(), .. restart, .. retry], legacy ? "legacy" : "recover");
+            else
+            {
+                await File.WriteAllTextAsync(Path.Combine(transaction, "recovery.json"),
+                    JsonSerializer.Serialize(new { parent = Environment.ProcessId, restart, retry }));
+                Resource("apply-update.ps1", Path.Combine(transaction, "apply-update.ps1"));
+                Resource("replace-files.ps1", Path.Combine(transaction, "replace-files.ps1"));
+                UpdateLauncher.StartWindows(transaction, recover: true);
+            }
+            await WaitForHelper(transaction);
         }
-        await WaitForHelper(transaction);
+        catch (Exception ex)
+        {
+            File.WriteAllText(attempt, ex.Message);
+            throw;
+        }
         return true;
     }
 

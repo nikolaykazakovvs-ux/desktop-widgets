@@ -39,9 +39,11 @@ recover() {
         saved=$backup
         [[ -d "$saved" ]] || saved=$incoming
         if [[ "$live" == "$next" ]] && ! confirmed; then
-            [[ $(signature "$saved") == "$old" ]] || return 1
+            [[ $(signature "$saved") == "$old" ]] || { echo 'Подпись резервной копии не совпадает с описью.' >&2; return 1; }
             swap "$install" "$saved" || return 1
-        elif [[ "$live" != "$old" && "$live" != "$next" ]]; then return 1
+        elif [[ "$live" != "$old" && "$live" != "$next" ]]; then
+            echo 'Подпись установленного приложения не совпадает с описью.' >&2
+            return 1
         fi
         if [[ -e "$backup" ]]; then
             local hash
