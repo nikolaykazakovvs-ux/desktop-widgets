@@ -58,7 +58,15 @@ jobs:
       - name: Run native .NET tests
         env:
           XPLAT_CONTRACT_OUT: ${{ runner.temp }}/limits-contract
-        run: dotnet xplat/Limits.Tests/bin/Release/net10.0/DesktopWidgets.Limits.Tests.dll -longRunning 10
+        shell: python
+        run: |
+          import subprocess
+          import sys
+
+          # Hosted macOS steps share a process group with the Actions runner (actions/runner#4775).
+          command = ["dotnet", "xplat/Limits.Tests/bin/Release/net10.0/DesktopWidgets.Limits.Tests.dll", "-longRunning", "10"]
+          result = subprocess.run(command, start_new_session=sys.platform == "darwin")
+          sys.exit(result.returncode)
       - name: Validate snapshots from tests
         run: python xplat/scripts/validate_contract.py "${{ runner.temp }}/limits-contract"
 
