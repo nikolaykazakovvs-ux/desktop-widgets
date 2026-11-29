@@ -74,6 +74,8 @@ jobs:
         if: runner.os == 'Windows'
         env:
           LIMITS_SELFTEST_TRAY_HOVER: '1'
+          LIMITS_SELFTEST_PHYSICAL_POINTER: '1'
+          LIMITS_SELFTEST_MENU_ESCAPE: '1'
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'Limits-win-x64.zip'
@@ -121,6 +123,9 @@ jobs:
           report = json.loads((result / "report.json").read_text(encoding="utf-8"))
           checks = report["checks"]
           required = {"cli_collect_claude", "window_visible", "tray_created", "tray_toggle_card", "preview_with_desktop", "preview_without_desktop", "preview_forgets_disabled_provider", "telemetry_published"}
+          if report["os"] == "Windows":
+              required.update({"windows_tray_pointer", "placement_restart", "wm_close_hides", "second_instance_shows", "windows_tray_escape", "feed_scrolls_on_target_monitor", "transparent_margins", "hotkey_service_window", "hotkey_conflict_reported", "startup_without_activation"})
+              assert (result / "tray-preview.png").stat().st_size > 0
           assert required <= {item["name"] for item in checks}
           assert all(item["pass"] for item in checks), report
           assert not report.get("exception"), report

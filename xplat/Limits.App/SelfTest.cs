@@ -19,7 +19,7 @@ namespace DesktopWidgets.Limits.App
 {
     // Самопроверка в реальном окне: CLI, окно, трей, мониторы, телеметрия, память, сон/пробуждение.
     // Результат — report.json и card.png в каталоге --selftest. Сон проверяется снаружи (SIGSTOP/SIGCONT, см. xplat/scripts).
-    static class SelfTest
+    static partial class SelfTest
     {
         public static int ExitCode;
 
@@ -51,11 +51,13 @@ namespace DesktopWidgets.Limits.App
         static async Task<(string Status, string Detail)> CheckWindowsTrayPointer(App app)
         {
             System.Drawing.Rectangle icon = default;
-            if (!await WaitFor(() => WindowsTrayHover.TrySample(out icon, out _), 4500))
+            if (!await WaitFor(() => app.WindowsHover.TryShellRectangle(out icon), 4500))
                 return ("unavailable", "Explorer did not expose a visible icon rectangle to Shell_NotifyIconGetRect or the desktop cursor is unavailable.");
             var center = new PixelPoint(icon.X + icon.Width / 2, icon.Y + icon.Height / 2);
             var screen = app.Card.Screens.ScreenFromPoint(center);
-            if (screen == null || !screen.Bounds.Contains(center) || !GetCursorPos(out var original))
+            bool physical = Environment.GetEnvironmentVariable("LIMITS_SELFTEST_PHYSICAL_POINTER") == "1";
+            System.Drawing.Point original = default;
+            if (screen == null || !screen.Bounds.Contains(center) || (physical && !GetCursorPos(out original)))
                 return ("unavailable", "The notification area or system cursor is outside the input desktop.");
 
             var work = screen.WorkingArea;
@@ -65,6 +67,11 @@ namespace DesktopWidgets.Limits.App
             bool cursorWasMoved = false;
             bool Move(PixelPoint p)
             {
+                if (!physical)
+                {
+                    app.TestCursor = new System.Drawing.Point(p.X, p.Y);
+                    return true;
+                }
                 if (!SetCursorPos(p.X, p.Y)) return false;
                 cursorWasMoved = true;
                 return GetCursorPos(out var actual) && actual.X == p.X && actual.Y == p.Y;
@@ -77,26 +84,55 @@ namespace DesktopWidgets.Limits.App
                 if (!Move(away)) return ("unavailable", "The runner does not allow positioning the desktop cursor.");
                 await Task.Delay(900);
                 if (app.VisiblePreview != null) return ("failed", "The preview stayed open away from the tray.");
+                if (!physical)
+                {
+                    Move(center);
+                    await Task.Delay(650);
+                    if (app.VisiblePreview != null) return ("failed", "A rectangle without an icon callback opened the preview.");
+                    // Replay Explorer's addressed move on this application's own tray window.
+                    if (!PostMessage(app.WindowsHover.Owner, 0x0800, 1, 0x0200)) return ("failed", "Tray callback could not be posted.");
+                }
                 if (!Move(center)) return ("unavailable", "The runner could not move the pointer to the notification icon.");
                 if (!await WaitFor(() => app.VisiblePreview != null, 4000)) return ("failed", "Hovering the real icon did not open the preview: " + icon);
 
                 var preview = app.VisiblePreview;
+                SaveScreenshot(preview, Path.Combine(Program.Options.SelfTestDir, "tray-preview.png"));
                 var bounds = preview.PixelBounds();
                 var inside = new PixelPoint(bounds.X + bounds.W / 2, bounds.Y + Math.Min(24, bounds.H / 2));
                 if (icon.Contains(inside.X, inside.Y) || !Move(inside)) return ("failed", "The pointer could not enter the independent preview.");
                 await Task.Delay(1100);
                 if (app.VisiblePreview != preview || app.VisiblePreview.TryGetPlatformHandle()?.Handle == card.TryGetPlatformHandle()?.Handle)
                     return ("failed", "Moving into the preview did not keep its own window visible.");
+                if (!PostMessage(app.WindowsHover.Owner, 0x0800, 1, 0x0204) ||
+                    !await WaitFor(() => app.VisiblePreview == null, 1200))
+                    return ("failed", "Addressed right-button-down left the preview open.");
+                if (!Move(away)) return ("failed", "Cannot leave the icon.");
+                await Task.Delay(350);
+                if (!Move(center)) return ("failed", "Cannot reenter the icon.");
+                if (!physical) PostMessage(app.WindowsHover.Owner, 0x0800, 1, 0x0200);
+                if (!await WaitFor(() => app.VisiblePreview != null, 3000))
+                    return ("failed", "Preview did not recover after right click.");
                 if (!Move(away) || !await WaitFor(() => app.VisiblePreview == null, 4000))
                     return ("failed", "Leaving the preview did not dismiss it.");
                 if (before != (card.Position, card.IsVisible, state.Left, state.Top, state.Hidden, state.SelectedProvider, state.Layout))
                     return ("failed", "Persistent desktop state changed during tray hover.");
-                return ("passed", "Icon " + icon + " → independent preview → dismissal; desktop state retained.");
+                return ("passed", (physical ? "Desktop cursor. " : "Replayed icon callback and cursor coordinates. ") + "Icon " + icon + " → independent preview → right-click dismissal → reentry → leave; desktop state retained.");
             }
             finally
             {
+                app.TestCursor = null;
                 if (cursorWasMoved && !SetCursorPos(original.X, original.Y)) throw new IOException("Failed to restore the test cursor.");
             }
+        }
+
+        [DllImport("user32.dll")] static extern bool PostMessage(nint hwnd, uint message, nint wParam, nint lParam);
+
+        static void SaveScreenshot(CardWindow window, string path)
+        {
+            var size = new PixelSize((int)Math.Ceiling(window.Bounds.Width), (int)Math.Ceiling(window.Bounds.Height));
+            using var bitmap = new RenderTargetBitmap(size, new Vector(96, 96));
+            bitmap.Render(window);
+            bitmap.Save(path, PngBitmapEncoderOptions.Default);
         }
 
         public static async Task RunAsync(App app, Options o, IClassicDesktopStyleApplicationLifetime desktop)
@@ -116,6 +152,13 @@ namespace DesktopWidgets.Limits.App
                 report["pid"] = Environment.ProcessId;
                 File.WriteAllText(Path.Combine(o.SelfTestDir, "pid"), Environment.ProcessId.ToString());
                 await Task.Delay(1500);
+                if (OperatingSystem.IsWindows() && o.FixtureUsage != null &&
+                    Environment.GetEnvironmentVariable("LIMITS_SELFTEST_PLACEMENT_PROBE") == "1")
+                {
+                    File.WriteAllText(Path.Combine(o.SelfTestDir, "position.txt"), app.Card.Position.ToString());
+                    desktop.Shutdown();
+                    return;
+                }
                 memory.Add(Mem("started"));
 
                 // 1. Первый опрос каждого включённого CLI
@@ -132,6 +175,8 @@ namespace DesktopWidgets.Limits.App
                 }
                 await Task.Delay(500);
                 memory.Add(Mem("after_first_collect"));
+
+                if (OperatingSystem.IsWindows()) Check("startup_without_activation", !app.StartupActivated, null);
 
                 // 2. Окно
                 var card = app.Card;
@@ -165,6 +210,8 @@ namespace DesktopWidgets.Limits.App
                 var tray = app.Tray;
                 Check("tray_created", tray != null && tray.IsVisible && tray.Menu != null && tray.Menu.Items.Count >= 4,
                     new Dictionary<string, object> { { "menu_items", tray?.Menu?.Items.Count }, { "tooltip", tray?.ToolTipText } });
+                if (OperatingSystem.IsWindows() && o.FixtureUsage != null)
+                    await CheckWindowsLifecycle(app, o, Check);
                 app.ToggleCard(); bool hidden = !card.IsVisible; app.ToggleCard();
                 Check("tray_toggle_card", hidden && card.IsVisible, null);
 
@@ -183,17 +230,15 @@ namespace DesktopWidgets.Limits.App
                 {
                     var hover = await CheckWindowsTrayPointer(app);
                     report["windows_tray_hover"] = new Dictionary<string, object> { { "status", hover.Status }, { "detail", hover.Detail } };
-                    if (hover.Status != "unavailable") Check("windows_tray_pointer", hover.Status == "passed", hover.Detail);
+                    Check("windows_tray_pointer", hover.Status == "passed", hover.Detail);
                 }
+                if (OperatingSystem.IsWindows() && o.FixtureUsage != null &&
+                    Environment.GetEnvironmentVariable("LIMITS_SELFTEST_MENU_ESCAPE") == "1")
+                    Check("windows_tray_escape", await CheckMenuEscape(app), null);
 
                 // 5. Снимок карточки
                 string png = Path.Combine(o.SelfTestDir, "card.png");
-                var size = new PixelSize((int)Math.Ceiling(card.Bounds.Width), (int)Math.Ceiling(card.Bounds.Height));
-                using (var bmp = new RenderTargetBitmap(size, new Vector(96, 96)))
-                {
-                    bmp.Render(card);
-                    bmp.Save(png, PngBitmapEncoderOptions.Default);
-                }
+                SaveScreenshot(card, png);
                 Check("card_screenshot", File.Exists(png) && new FileInfo(png).Length > 1000, png);
 
                 // 6. Телеметрия по контракту

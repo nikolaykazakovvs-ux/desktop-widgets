@@ -9,21 +9,23 @@ namespace DesktopWidgets.Limits.App
     internal sealed class WindowsShortcut : IDisposable
     {
         const int Id = 0x4c58;
-        readonly nint hwnd;
+        internal nint Handle { get; }
         readonly Window window;
         readonly Action toggle;
 
         WindowsShortcut(Window window, nint hwnd, Action toggle)
         {
             this.window = window;
-            this.hwnd = hwnd;
+            Handle = hwnd;
             this.toggle = toggle;
             Win32Properties.AddWndProcHookCallback(window, OnMessage);
         }
 
-        public static WindowsShortcut Register(Window window, string spec, Action toggle)
+        public static WindowsShortcut Register(string spec, Action toggle, out string error)
         {
+            error = null;
             if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(spec)) return null;
+            error = $"Некорректная горячая клавиша: {spec}";
             uint modifiers = 0;
             int key = 0;
             foreach (string raw in spec.Split('+'))
@@ -44,9 +46,18 @@ namespace DesktopWidgets.Limits.App
                         break;
                 }
             }
+            if (modifiers == 0 || key == 0) return null;
+            var window = new Window { ShowActivated = false, ShowInTaskbar = false };
             var handle = window.TryGetPlatformHandle()?.Handle ?? 0;
-            return handle != 0 && modifiers != 0 && key != 0 && RegisterHotKey(handle, Id, modifiers | 0x4000, (uint)key)
-                ? new WindowsShortcut(window, handle, toggle) : null;
+            if (handle == 0 || !RegisterHotKey(handle, Id, modifiers | 0x4000, (uint)key))
+            {
+                int code = Marshal.GetLastWin32Error();
+                error = code == 1409 ? $"Горячая клавиша {spec} занята" : $"Не удалось зарегистрировать {spec} (Win32 {code})";
+                window.Close();
+                return null;
+            }
+            error = null;
+            return new WindowsShortcut(window, handle, toggle);
         }
 
         nint OnMessage(nint hwnd, uint message, nint wParam, nint lParam, ref bool handled)
@@ -58,10 +69,11 @@ namespace DesktopWidgets.Limits.App
         public void Dispose()
         {
             Win32Properties.RemoveWndProcHookCallback(window, OnMessage);
-            UnregisterHotKey(hwnd, Id);
+            UnregisterHotKey(Handle, Id);
+            window.Close();
         }
 
-        [DllImport("user32.dll")] static extern bool RegisterHotKey(nint window, int id, uint modifiers, uint key);
+        [DllImport("user32.dll", SetLastError = true)] static extern bool RegisterHotKey(nint window, int id, uint modifiers, uint key);
         [DllImport("user32.dll")] static extern bool UnregisterHotKey(nint window, int id);
     }
 }

@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using Avalonia;
+using DesktopWidgets.Limits.Platform;
 
 namespace DesktopWidgets.Limits.App
 {
@@ -42,6 +43,7 @@ namespace DesktopWidgets.Limits.App
     static class Program
     {
         public static Options Options;
+        public static WindowsInstance Instance;
 
         [STAThread]
         public static int Main(string[] args)
@@ -49,15 +51,21 @@ namespace DesktopWidgets.Limits.App
             try
             {
                 Options = Options.Parse(args);
+                var paths = new AppPaths(Options.TelemetryDir, Options.ConfigDir);
+                if (OperatingSystem.IsWindows())
+                {
+                    Instance = new WindowsInstance(paths.ConfigDirectory);
+                    if (!Instance.IsPrimary) return 0;
+                }
                 if (Options.ImportWpfDirectory != null)
                 {
-                    var paths = new DesktopWidgets.Limits.Platform.AppPaths(Options.TelemetryDir, Options.ConfigDir);
                     LegacyPreferences.Import(Options.ImportWpfDirectory, paths.ConfigDirectory);
                 }
+                BuildAvaloniaApp().StartWithClassicDesktopLifetime(Array.Empty<string>(), Avalonia.Controls.ShutdownMode.OnExplicitShutdown);
+                return SelfTest.ExitCode;
             }
             catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 2; }
-            BuildAvaloniaApp().StartWithClassicDesktopLifetime(Array.Empty<string>(), Avalonia.Controls.ShutdownMode.OnExplicitShutdown);
-            return SelfTest.ExitCode;
+            finally { if (OperatingSystem.IsWindows()) Instance?.Dispose(); }
         }
 
         public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>()

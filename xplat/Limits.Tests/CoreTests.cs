@@ -209,6 +209,21 @@ namespace DesktopWidgets.Limits.Tests
 
     public class PlacementTests
     {
+        [Theory]
+        [InlineData(true, 1, 3)]
+        [InlineData(true, 1.25, 4)]
+        [InlineData(true, 1.5, 5)]
+        [InlineData(false, 2, 3)]
+        public void TrayPreviewKeepsItsCenterAndDesktopGap(bool windows, double screenScale, int gap)
+        {
+            double scale = Placement.TrayScale(windows, screenScale);
+            var work = new Rect(-1920, 24, 1920, 1020);
+            var icon = new Rect(-704, windows ? work.Bottom : 0, 32, 24);
+            var panel = Placement.Preview(work, icon, 376, 420, scale);
+            Assert.Equal(icon.X + icon.W / 2, panel.X + panel.W / 2);
+            Assert.Equal(gap, windows ? icon.Y - panel.Bottom : panel.Y - icon.Bottom);
+        }
+
         static readonly Rect Main = new Rect(0, 0, 2560, 1400);
         static readonly Rect Left = new Rect(-1920, 200, 1920, 1040);
 

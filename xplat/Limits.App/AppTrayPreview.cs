@@ -14,6 +14,9 @@ namespace DesktopWidgets.Limits.App
     public sealed partial class App
     {
         readonly DispatcherTimer hoverTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
+        internal WindowsTrayHover WindowsHover { get; private set; }
+        // The isolated self-test can feed desktop coordinates without moving the user's mouse.
+        internal CursorPoint? TestCursor { get; set; }
         StateStore previewState;
         CardWindow previewCard;
         WidgetHeader previewHeader;
@@ -41,12 +44,38 @@ namespace DesktopWidgets.Limits.App
         void StartTrayHover()
         {
             if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsWindows()) return;
+            if (OperatingSystem.IsWindows())
+            {
+                WindowsHover = new WindowsTrayHover(() => DismissPreview(true), OpenWindowsTrayMenu);
+                StartTrayPromotion();
+            }
             hoverTimer.Tick += CheckTrayHover;
             hoverTimer.Start();
         }
 
+        DispatcherTimer promotionTimer;
+
+        void StartTrayPromotion()
+        {
+            if (!OperatingSystem.IsWindows() || WindowsTrayPromotion.TryPromote()) return;
+            int attempts = 0;
+            promotionTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            promotionTimer.Tick += (_, _) =>
+            {
+                if (!OperatingSystem.IsWindows() || WindowsTrayPromotion.TryPromote()) promotionTimer.Stop();
+                else if (++attempts >= 20)
+                {
+                    promotionTimer.Stop();
+                    Controller.Log.Write("Explorer: не удалось закрепить значок приложения.");
+                }
+            };
+            promotionTimer.Start();
+        }
+
         void StopTrayHover()
         {
+            promotionTimer?.Stop();
+            WindowsHover?.Dispose();
             hoverTimer.Stop();
             hoverTimer.Tick -= CheckTrayHover;
             previewCard?.Close();
@@ -55,10 +84,17 @@ namespace DesktopWidgets.Limits.App
         void CheckTrayHover(object sender, EventArgs e)
         {
             if (settings != null || trayMenuOpen) return;
-            bool sampled = OperatingSystem.IsMacOS()
-                ? MacTrayHover.TrySample(out TrayRect icon, out CursorPoint cursor)
-                : WindowsTrayHover.TrySample(out icon, out cursor);
-            bool onIcon = sampled && icon.Contains(cursor);
+            TrayRect icon;
+            CursorPoint cursor;
+            if (TestCursor is { } testPoint && WindowsHover != null)
+            {
+                cursor = testPoint;
+                icon = WindowsHover.IconAt(cursor);
+            }
+            else if (!(OperatingSystem.IsMacOS() ? MacTrayHover.TrySample(out icon, out cursor)
+                : WindowsHover.TrySample(out icon, out cursor))) return;
+
+            bool onIcon = !icon.IsEmpty && icon.Contains(cursor);
             if (!onIcon) suppressHover = false;
             long now = Environment.TickCount64;
             if (previewCard?.IsVisible != true)
@@ -69,12 +105,12 @@ namespace DesktopWidgets.Limits.App
                 return;
             }
 
-            if (sampled && !icon.IsEmpty && icon != previewAnchor)
+            if (!icon.IsEmpty && icon != previewAnchor)
             {
                 previewAnchor = icon;
                 PlacePreview();
             }
-            if (onIcon || (sampled && PreviewContains(cursor)) || previewMenuOpen || previewCard.HasOpenInteraction)
+            if (onIcon || PreviewContains(cursor) || previewMenuOpen || previewCard.HasOpenInteraction)
             {
                 outsideSince = null;
                 return;
@@ -99,7 +135,7 @@ namespace DesktopWidgets.Limits.App
             if (previewCard?.IsVisible == true) previewCard.Hide();
         }
 
-        void ShowPreview(TrayRect icon)
+        internal void ShowPreview(TrayRect icon)
         {
             previewAnchor = icon;
             outsideSince = null;
@@ -108,9 +144,9 @@ namespace DesktopWidgets.Limits.App
             {
                 previewState = new StateStore(State);
                 previewHeader = new WidgetHeader(preview: true);
-                previewCard = new CardWindow(previewState, services, previewHeader)
+                previewCard = new CardWindow(previewState, services, previewHeader, trayPreview: true)
                 {
-                    Title = "Лимиты нейросетей — быстрый просмотр", IsTrayPreview = true,
+                    Title = "Лимиты нейросетей — быстрый просмотр",
                     Topmost = true, ShowActivated = false
                 };
                 ConnectCard(previewCard, previewHeader, previewState);
@@ -152,21 +188,13 @@ namespace DesktopWidgets.Limits.App
             if (screen == null) return;
             var work = screen.WorkingArea;
             // Avalonia desktop coordinates are points on macOS and physical pixels on Windows.
-            double scale = OperatingSystem.IsWindows() ? screen.Scaling : 1;
+            double scale = Placement.TrayScale(OperatingSystem.IsWindows(), screen.Scaling);
             previewCard.MaxHeight = Math.Max(100, work.Height / scale - 6);
             previewCard.Measure(new Size(previewCard.Width, previewCard.MaxHeight));
-            int width = (int)Math.Ceiling(previewCard.Width * scale);
-            int height = (int)Math.Ceiling(previewCard.DesiredSize.Height * scale);
-            int gap = (int)Math.Ceiling(3 * scale);
-            int left = Math.Abs(cx - work.X), right = Math.Abs(cx - work.Right);
-            int top = Math.Abs(cy - work.Y), bottom = Math.Abs(cy - work.Bottom);
-            int x = cx - width / 2, y = cy - height / 2;
-            if (Math.Min(left, right) < Math.Min(top, bottom))
-                x = left < right ? previewAnchor.Right + gap : previewAnchor.Left - width - gap;
-            else
-                y = top < bottom ? previewAnchor.Bottom + gap : previewAnchor.Top - height - gap;
-            previewCard.Position = new PixelPoint(Math.Clamp(x, work.X, Math.Max(work.X, work.Right - width)),
-                Math.Clamp(y, work.Y, Math.Max(work.Y, work.Bottom - height)));
+            var target = Placement.Preview(new Core.Rect(work.X, work.Y, work.Width, work.Height),
+                new Core.Rect(previewAnchor.X, previewAnchor.Y, previewAnchor.Width, previewAnchor.Height),
+                previewCard.Width, previewCard.DesiredSize.Height, scale);
+            previewCard.Position = new PixelPoint(target.X, target.Y);
         }
     }
 }

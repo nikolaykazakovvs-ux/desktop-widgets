@@ -29,7 +29,7 @@ namespace DesktopWidgets.Limits.App
                 null => null
             } : loginItem?.Status;
 
-        WidgetMenuEntry[] MenuEntries(bool tray) => WidgetMenu.Build(tray, Card.IsVisible, loginItem != null || windowsLoginItem != null);
+        WidgetMenuEntry[] MenuEntries(bool tray) => WidgetMenu.Build(tray, CardShown, loginItem != null || windowsLoginItem != null);
 
         void OpenCardMenu(Control anchor, bool header, bool preview = false)
         {
@@ -80,6 +80,7 @@ namespace DesktopWidgets.Limits.App
                 return menu;
             }
             var menu = Build(MenuEntries(true));
+            if (shortcutError != null) menu.Items.Add(new NativeMenuItem(shortcutError) { IsEnabled = false });
             menu.NeedsUpdate += (_, _) => SyncTray();
             menu.Opening += (_, _) => { trayMenuOpen = true; DismissPreview(true); };
             menu.Closed += (_, _) => trayMenuOpen = false;

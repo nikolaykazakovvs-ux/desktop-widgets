@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace DesktopWidgets.Limits.Core
 {
@@ -23,11 +22,41 @@ namespace DesktopWidgets.Limits.Core
     // переносится на основной; всегда целиком внутри рабочей области (если помещается).
     public static class Placement
     {
+        // AppKit's desktop units are points on Retina too. Explorer sends physical pixels.
+        public static double TrayScale(bool windows, double screenScaling) => windows ? screenScaling : 1;
+
+        public static Rect Preview(Rect work, Rect icon, double dipWidth, double dipHeight, double scale)
+        {
+            int cx = icon.X + icon.W / 2, cy = icon.Y + icon.H / 2;
+            int width = (int)Math.Ceiling(dipWidth * scale), height = (int)Math.Ceiling(dipHeight * scale);
+            int gap = (int)Math.Ceiling(3 * scale);
+            int left = Math.Abs(cx - work.X), right = Math.Abs(cx - work.Right);
+            int top = Math.Abs(cy - work.Y), bottom = Math.Abs(cy - work.Bottom);
+            int x = cx - width / 2, y = cy - height / 2;
+            if (Math.Min(left, right) < Math.Min(top, bottom))
+                x = left < right ? icon.Right + gap : icon.X - width - gap;
+            else
+                y = top < bottom ? icon.Bottom + gap : icon.Y - height - gap;
+            return new Rect(Math.Clamp(x, work.X, Math.Max(work.X, work.Right - width)),
+                Math.Clamp(y, work.Y, Math.Max(work.Y, work.Bottom - height)), width, height);
+        }
+
+        public static int AreaIndex(Rect window, IReadOnlyList<Rect> areas, int primary)
+        {
+            int best = Math.Clamp(primary, 0, areas.Count - 1);
+            long largest = 0;
+            for (int i = 0; i < areas.Count; i++)
+            {
+                long overlap = areas[i].Overlap(window);
+                if (overlap > largest) { best = i; largest = overlap; }
+            }
+            return best;
+        }
+
         public static Rect Fit(Rect window, IReadOnlyList<Rect> workAreas, int primaryIndex, int margin = 8)
         {
             if (workAreas == null || workAreas.Count == 0) return window;
-            Rect area = workAreas.OrderByDescending(a => a.Overlap(window)).First();
-            if (area.Overlap(window) == 0) area = workAreas[Math.Clamp(primaryIndex, 0, workAreas.Count - 1)];
+            Rect area = workAreas[AreaIndex(window, workAreas, primaryIndex)];
             int w = Math.Min(window.W, Math.Max(1, area.W - 2 * margin)), h = Math.Min(window.H, Math.Max(1, area.H - 2 * margin));
             int x = Math.Clamp(window.X, area.X + margin, Math.Max(area.X + margin, area.Right - margin - w));
             int y = Math.Clamp(window.Y, area.Y + margin, Math.Max(area.Y + margin, area.Bottom - margin - h));
