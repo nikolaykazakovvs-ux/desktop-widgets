@@ -1,0 +1,134 @@
+name: Widgets Bridge · Windows, macOS and Linux
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/bridge-ci.yml'
+      - 'telemetry/**'
+      - 'docs/ai-telemetry-*.md'
+  push:
+    branches:
+      - main
+      - 'bridge/**'
+      - 'feat/**'
+    paths:
+      - '.github/workflows/bridge-ci.yml'
+      - 'telemetry/**'
+      - 'docs/ai-telemetry-*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NO_COLOR: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  bridge:
+    name: Bridge · ${{ matrix.os_label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            os_label: windows
+          - runner: macos-15
+            os_label: macos
+          - runner: ubuntu-24.04
+            os_label: linux
+    steps:
+      - name: Checkout repository (read-only)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Python for contract & differential oracle
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python contract validator dependencies
+        run: python -m pip install --disable-pip-version-check -r telemetry/tests/requirements.txt
+
+      - name: Install Bridge npm dependencies
+        working-directory: telemetry/bridge
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Run telemetry contract tests (Python)
+        run: python -m unittest discover -s telemetry/tests -v
+
+      - name: Run Bridge tests (Node, differential parity, reader, CLI, MCP, diagnostics)
+        run: node --test telemetry/bridge/test.mjs
+
+      - name: Run cross-platform installer and client registration tests (Node)
+        run: node --test telemetry/packaging/test-installer.mjs
+
+      - name: Run POSIX install-bridge.sh end-to-end smoke test (macOS / Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x telemetry/packaging/install-bridge.sh
+          work_base="$(python -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$RUNNER_TEMP")/bridge-posix-smoke"
+          install_root="$work_base/Library/Application Support/DesktopWidgets/bridge"
+          fake_home="$work_base/home"
+          mkdir -p "$fake_home/.codex" "$fake_home/.kimi-code" "$fake_home/.gemini/config"
+          printf '{\n  "mcpServers": {}\n}\n' > "$fake_home/.claude.json"
+
+          # 1. --dry-run must not create install_root or alter client configs
+          ./telemetry/packaging/install-bridge.sh \
+            --install-root "$install_root" \
+            --register-clients \
+            --clients-home-dir "$fake_home" \
+            --dry-run
+          test ! -e "$install_root"
+          test ! -e "$fake_home/.codex/config.toml"
+
+          # 2. Full install and client registration
+          ./telemetry/packaging/install-bridge.sh \
+            --install-root "$install_root" \
+            --register-clients \
+            --clients-home-dir "$fake_home"
+          test -x "$install_root/widgets-bridge"
+          test -x "$install_root/widgets-bridge-server"
+          test -f "$install_root/discovery.json"
+
+          # 3. Health check and direct launcher execution on a path with spaces
+          ./telemetry/packaging/install-bridge.sh health --install-root "$install_root"
+          "$install_root/widgets-bridge" facts --json \
+            --fixture "$GITHUB_WORKSPACE/telemetry/fixtures/normal" \
+            --as-of 2026-01-01T12:00:00Z > "$work_base/facts.json"
+          "$install_root/widgets-bridge" diagnose --json \
+            --fixture "$GITHUB_WORKSPACE/telemetry/fixtures/normal" \
+            --as-of 2026-01-01T12:00:00Z > "$work_base/diagnose.json"
+
+          # 4. Idempotent second run and clean uninstall
+          ./telemetry/packaging/install-bridge.sh \
+            --install-root "$install_root" \
+            --register-clients \
+            --clients-home-dir "$fake_home"
+          ./telemetry/packaging/install-bridge.sh uninstall \
+            --install-root "$install_root" \
+            --clients-home-dir "$fake_home"
+          test ! -e "$install_root"
+
+      - name: Run Windows PowerShell wrapper checks (Test-Registration & Test-InstallSafety)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $regWork = Join-Path $env:RUNNER_TEMP ('bridge-reg-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+          pwsh -NoProfile -ExecutionPolicy Bypass -File telemetry/packaging/Test-Registration.ps1 -WorkRoot $regWork
+          if ($LASTEXITCODE -ne 0) { throw "Test-Registration.ps1 failed ($LASTEXITCODE)" }
+
+          $safeWork = Join-Path $env:RUNNER_TEMP ('bridge-safe-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+          pwsh -NoProfile -ExecutionPolicy Bypass -File telemetry/packaging/Test-InstallSafety.ps1 -WorkRoot $safeWork
+          if ($LASTEXITCODE -ne 0) { throw "Test-InstallSafety.ps1 failed ($LASTEXITCODE)" }

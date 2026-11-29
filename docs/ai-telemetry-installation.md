@@ -6,35 +6,55 @@
 
 ## Требования
 
-- Windows 11, PowerShell 7 (`pwsh`), Node.js 20+ (проверено на 24).
-- Исходники репозитория с `telemetry\bridge` (вместе с `node_modules`: `npm ci --ignore-scripts`; сеть нужна один раз, ключ `--offline` работает только при заполненном кэше npm), `telemetry\schema`, `telemetry\fixtures`.
+- Node.js 20+ (проверено на 24); на Windows 11 для обёрток `.ps1` — PowerShell 7 (`pwsh`), на macOS и Linux — `/bin/sh`.
+- Исходники репозитория с `telemetry/bridge` (вместе с `node_modules`: `npm ci --ignore-scripts`; сеть нужна один раз, ключ `--offline` работает только при заполненном кэше npm), `telemetry/schema`, `telemetry/fixtures`.
 
 ## Установка
 
+Ядро расчёта версии `<version>-<hex12>`, выкладки `versions/<id>`, записи `manifest.json`, `current.json` и `discovery.json`, генерации запускателей, проверки здоровья и регистрации клиентов реализовано в кроссплатформенном модуле `telemetry/packaging/installer.mjs` без внешних зависимостей. Скрипты PowerShell на Windows и `install-bridge.sh` на macOS/Linux являются совместимыми обёртками над ним.
+
+На Windows:
+
 ```powershell
-pwsh telemetry\packaging\Install-Bridge.ps1 -SourceRoot <repo> [-InstallRoot <abs>] [-RegisterClients]
+pwsh telemetry\packaging\Install-Bridge.ps1 -SourceRoot <repo> [-InstallRoot <abs>] [-RegisterClients] [-ClientsHomeDir <abs>] [-DryRun]
 ```
 
-Без `-RegisterClients` конфигурации клиентов не меняются. Флаг идемпотентно прописывает MCP-сервер `widgets-bridge` в найденных клиентах (см. «Автоподключение агентов»).
+На macOS и Linux:
 
-По умолчанию `%LOCALAPPDATA%\DesktopWidgets\bridge`. Лаунчеры и модули исполняются от имени клиента оператора, поэтому `InstallRoot` должен быть закрыт для других учётных записей:
+```sh
+./telemetry/packaging/install-bridge.sh [--source-root <repo>] [--install-root <abs>] [--register-clients] [--clients-home-dir <abs>] [--dry-run]
+```
 
-- новый каталог создаётся с защищённой DACL без наследования: полный доступ только у текущего пользователя, SYSTEM и Administrators (наследуется версиями внутри);
-- существующий каталог принимается, только если его владелец и все разрешающие ACE принадлежат этим трём субъектам; иначе установка и откат завершаются ошибкой, ничего не меняя. DACL существующего каталога скрипты не переписывают и родительские каталоги не трогают: выбирайте корень в профиле пользователя, а не в общей папке диска, где наследуются права группы «Прошедшие проверку»;
-- `Test-BridgeHealth.ps1` повторяет эту проверку.
+Без `-RegisterClients` / `--register-clients` конфигурации клиентов не меняются. Флаг идемпотентно прописывает MCP-сервер `widgets-bridge` в найденных клиентах (см. «Автоподключение агентов»). Ключ `-DryRun` / `--dry-run` вычисляет идентификатор версии, план установки (или отката/удаления) и план регистрации клиентов без создания каталогов, записи файлов и резервных копий.
+
+Каталог `InstallRoot` по умолчанию зависит от ОС:
+
+- Windows: `%LOCALAPPDATA%\DesktopWidgets\bridge`;
+- macOS: `~/Library/Application Support/DesktopWidgets/bridge`;
+- Linux: `$XDG_STATE_HOME/DesktopWidgets/bridge` (если путь абсолютный, иначе `~/.local/state/DesktopWidgets/bridge`).
+
+Лаунчеры и модули исполняются от имени клиента оператора, поэтому `InstallRoot` должен быть закрыт для других учётных записей:
+
+- на Windows новый каталог создаётся с защищённой DACL без наследования (полный доступ только у текущего пользователя, `SYSTEM` и `Administrators`, наследуется версиями внутри), а существующий принимается, только если его владелец и все разрешающие ACE принадлежат этим трём субъектам;
+- на macOS и Linux новый каталог создаётся с правами `0700`, а существующий принимается, только если его владелец совпадает с `process.getuid()`, нет прав группы и остальных (`(mode & 0o077) === 0`) и в пути нет символических ссылок;
+- права существующего каталога скрипты не переписывают и родительские каталоги не трогают; `Test-BridgeHealth.ps1` / `install-bridge.sh health` повторяет эту проверку.
 
 Раскладка:
 
 ```
-<InstallRoot>\versions\<версия>-<12 hex sha256>\{bridge,schema,fixtures,manifest.json}
-<InstallRoot>\current.json          {current, previous, installed_at}
-<InstallRoot>\widgets-bridge-server.cmd   лаунчер MCP (stdio)
-<InstallRoot>\widgets-bridge.cmd          лаунчер CLI
-<InstallRoot>\discovery.json              точка обнаружения для агентов
-<InstallRoot>\bridge-server.cmd, bridge-cli.cmd   прежние имена пилота, оставлены для совместимости
+<InstallRoot>/versions/<версия>-<12 hex sha256>/{bridge,schema,fixtures,manifest.json}
+<InstallRoot>/current.json                {current, previous, installed_at}
+<InstallRoot>/discovery.json              точка обнаружения для агентов
+Windows:
+  <InstallRoot>\widgets-bridge-server.cmd лаунчер MCP (stdio) -> server.mjs
+  <InstallRoot>\widgets-bridge.cmd        лаунчер CLI -> cli.mjs
+  <InstallRoot>\bridge-server.cmd, bridge-cli.cmd (совместимость с пилотом)
+macOS / Linux (POSIX, chmod 0755):
+  <InstallRoot>/widgets-bridge-server     лаунчер MCP (stdio) -> server.mjs
+  <InstallRoot>/widgets-bridge            лаунчер CLI -> cli.mjs
 ```
 
-Лаунчеры пишутся для `%~dp0` (путь не зашит), прежние `bridge-*.cmd` ведут на те же файлы версии. В документах и конфигурациях клиентов используются только новые имена.
+На Windows лаунчеры пишутся для `%~dp0` (путь не зашит), прежние `bridge-*.cmd` ведут на те же файлы версии. На macOS и Linux генерируются POSIX-скрипты `/bin/sh` с правами `0755`: внутри фиксируется абсолютный `process.execPath` на момент установки с резервным поиском `/opt/homebrew/bin/node`, `/usr/local/bin/node` и `command -v node` (чтобы GUI-клиенты, стартующие через `launchd` с урезанным `PATH`, находили Node), пути с пробелами (`Application Support`) экранированы, а скрипт завершается через `exec "$NODE_BIN" "$SCRIPT_DIR/versions/<id>/bridge/<cli.mjs|server.mjs>" "$@"` без промежуточного висящего `/bin/sh`.
 
 Версия собирается в `staging\<guid>` и переименовывается в `versions\<id>`; существующий каталог не перезаписывается (повторная установка того же содержимого идемпотентна после проверки manifest). `current.json` и лаунчеры переключаются атомарно (temp + replace).
 
@@ -54,17 +74,17 @@ pwsh telemetry\packaging\Install-Bridge.ps1 -SourceRoot <repo> [-InstallRoot <ab
 
 ### `discovery.json`
 
-`Install-Bridge.ps1` (и `Update-Bridge.ps1`, и `-Rollback`) после успешного переключения версии атомарно пишет `<InstallRoot>\discovery.json` (по умолчанию `%LOCALAPPDATA%\DesktopWidgets\bridge\discovery.json`); `Uninstall-Bridge.ps1` его удаляет. Откат переписывает файл под возвращённую версию. Поля (`schemaVersion` файла — своя, `1.0.0`):
+`Install-Bridge.ps1` / `install-bridge.sh` (и `Update-Bridge.ps1`, и `-Rollback` / `--rollback`) после успешного переключения версии атомарно пишет `<InstallRoot>/discovery.json` (по умолчанию: на Windows — `%LOCALAPPDATA%\DesktopWidgets\bridge\discovery.json`, на macOS — `~/Library/Application Support/DesktopWidgets/bridge/discovery.json`, на Linux — `($XDG_STATE_HOME || ~/.local/state)/DesktopWidgets/bridge/discovery.json`); `Uninstall-Bridge.ps1` / `install-bridge.sh uninstall` его удаляет. Откат переписывает файл под возвращённую версию. Поля (`schemaVersion` файла — своя, `1.0.0`):
 
 | Поле | Содержимое |
 |---|---|
 | `kind`, `name` | `widgets-bridge-discovery`, `widgets-bridge` |
 | `bridge` | `version_id` (id из `current.json`), `package_version`, `installed_at`, `install_root` |
 | `telemetry_contract` | `schemaVersion`, `policy_version` ответа и `api_limits_extension`, взятые из установленной версии |
-| `capabilities` | `facts`, `api_limits`, `read_diagnostics` — что умеет **установленная** версия (определяется по её собственным файлам: подкоманда `facts` в `bridge\options.mjs`, расширение в `core.mjs` и чтение `api-balances-snapshot.json` в `reader.mjs`, `bridge\diagnostics.mjs` со схемой `schema\read-diagnostics.schema.json` и подкомандой `diagnose`), а не текущие исходники |
-| `launchers` | абсолютные пути `cli` (`widgets-bridge.cmd`) и `mcp_server` (`widgets-bridge-server.cmd`) |
-| `commands` | `facts` — строка вызова `facts --json`, **только если установленная версия её поддерживает**; `diagnose` — строка вызова `diagnose --json` (документ `read-diagnostics` 1.0.0), только если установленная версия её поддерживает (`capabilities.read_diagnostics`); `cli` — вызов без подкоманды (есть всегда, тот же выход); `mcp` — `server_name`, `transport`, `command`, `args`, `tools` (`get_read_diagnostics` — только вместе с `capabilities.read_diagnostics`) |
-| `telemetry_dir`, `data` | каталог снимков `%LOCALAPPDATA%\DesktopWidgets\telemetry` и перечень данных: `subscription_quotas` (`quotas-snapshot.json`), `hardware_state` (`hardware-snapshot.json`), `api_limits` (`api-balances-snapshot.json`, расширение контракта, `optional: true`; записывается, только если установленная версия умеет это расширение) |
+| `capabilities` | `facts`, `api_limits`, `read_diagnostics` — что умеет **установленная** версия (определяется по её собственным файлам: подкоманда `facts` в `bridge/options.mjs`, расширение в `core.mjs` и чтение `api-balances-snapshot.json` в `reader.mjs`, `bridge/diagnostics.mjs` со схемой `schema/read-diagnostics.schema.json` и подкомандой `diagnose`), а не текущие исходники |
+| `launchers` | абсолютные пути `cli` (`widgets-bridge.cmd` на Windows, `widgets-bridge` на macOS/Linux) и `mcp_server` (`widgets-bridge-server.cmd` на Windows, `widgets-bridge-server` на macOS/Linux) |
+| `commands` | `facts` — строка вызова `facts --json`, **только если установленная версия её поддерживает**; `diagnose` — строка вызова `diagnose --json` (документ `read-diagnostics` 1.1.0), только если установленная версия её поддерживает (`capabilities.read_diagnostics`); `cli` — вызов без подкоманды (есть всегда, тот же выход); `mcp` — `server_name`, `transport`, `command`, `args`, `tools` (`get_read_diagnostics` — только вместе с `capabilities.read_diagnostics`) |
+| `telemetry_dir`, `data` | канонический каталог снимков `<Root>/telemetry` (`%LOCALAPPDATA%\DesktopWidgets\telemetry` на Windows, `~/Library/Application Support/DesktopWidgets/telemetry` на macOS, `($XDG_STATE_HOME \|\| ~/.local/state)/DesktopWidgets/telemetry` на Linux) и перечень данных: `subscription_quotas` (`quotas-snapshot.json`), `hardware_state` (`hardware-snapshot.json`), `api_limits` (`api-balances-snapshot.json`, расширение контракта, `optional: true`; записывается, только если установленная версия умеет это расширение) |
 
 Секретов в файле нет. Приватность: пути абсолютные и содержат каталог профиля пользователя (в том числе имя пользователя) — это неизбежно для запуска; файл лежит только в каталоге установки на этой машине и в репозиторий не попадает. Свежесть и статусы в файле не хранятся: их возвращает только `facts` (или MCP-инструмент), проверив снимки по контракту. `Test-BridgeHealth.ps1` проверяет файл (тип, версия совпадает с `current.json`, лаунчеры существуют, `capabilities` согласованы с `commands`) и вызывает CLI так, как записано в файле. Агенту: если `commands.facts` нет, версия не знает подкоманду `facts` — используйте `commands.cli` (тот же выход).
 
@@ -88,13 +108,13 @@ pwsh telemetry\packaging\Register-Clients.ps1 [-InstallRoot <abs>] [-Remove] [-I
 
 Адаптеры (по одному на клиента; формат установлен чтением реальных конфигураций этой машины без записи и справки CLI):
 
-| Клиент (`-Clients`) | Файл | Запись | Статус |
+| Клиент (`-Clients` / `--clients`) | Файл | Запись | Статус |
 |---|---|---|---|
-| `claude-code` | `%USERPROFILE%\.claude.json` (при `CLAUDE_CONFIG_DIR` — `<каталог>\.claude.json`), ключ `mcpServers` пользовательской области | `{"type": "stdio", "command": "<лаунчер>", "args": []}` | поддержан; найден, только если файл существует |
-| `codex` | `%USERPROFILE%\.codex\config.toml` (при `CODEX_HOME` — `<каталог>\config.toml`) | блок `[mcp_servers.widgets-bridge]`: `command` (литеральная строка), `args = []`, `startup_timeout_sec = 20`, `tool_timeout_sec = 30` | поддержан |
-| `kimi-code` | `%USERPROFILE%\.kimi-code\mcp.json` (при `KIMI_CODE_HOME` — `<каталог>\mcp.json`), ключ `mcpServers` | `{"command": "<лаунчер>", "args": [], "startupTimeoutMs": 20000, "toolTimeoutMs": 30000}` | поддержан |
-| `antigravity` | `%USERPROFILE%\.gemini\config\mcp_config.json`, ключ `mcpServers` (его же показывает `agy.exe mcp list`) | `{"command": "<лаунчер>", "args": []}` | поддержан |
-| `gemini-cli` | — | — | `unsupported`: Gemini CLI на машине не установлен, файл, принадлежащий только ему, не подтверждён (`~\.gemini\settings.json` общий с другими инструментами) |
+| `claude-code` | `~/.claude.json` (`%USERPROFILE%\.claude.json`; при `CLAUDE_CONFIG_DIR` — `<каталог>/.claude.json`), ключ `mcpServers` пользовательской области | `{"type": "stdio", "command": "<лаунчер>", "args": []}` | поддержан; найден, только если файл существует |
+| `codex` | `~/.codex/config.toml` (`%USERPROFILE%\.codex\config.toml`; при `CODEX_HOME` — `<каталог>/config.toml`) | блок `[mcp_servers.widgets-bridge]`: `command` (литеральная строка `'...'`, при наличии апострофа — экранированная `"..."`), `args = []`, `startup_timeout_sec = 20`, `tool_timeout_sec = 30` | поддержан |
+| `kimi-code` | `~/.kimi-code/mcp.json` (`%USERPROFILE%\.kimi-code\mcp.json`; при `KIMI_CODE_HOME` — `<каталог>/mcp.json`), ключ `mcpServers` | `{"command": "<лаунчер>", "args": [], "startupTimeoutMs": 20000, "toolTimeoutMs": 30000}` | поддержан |
+| `antigravity` | `~/.gemini/config/mcp_config.json` (`%USERPROFILE%\.gemini\config\mcp_config.json`), ключ `mcpServers` (подтверждено встроенной документацией Antigravity `agy-customizations/docs/mcp_servers.md` и выводом `agy mcp list`; вариант `.gemini/antigravity` не используется) | `{"command": "<лаунчер>", "args": []}` | поддержан |
+| `gemini-cli` | — | — | `unsupported`: Gemini CLI на машине не установлен, файл, принадлежащий только ему, не подтверждён (`~/.gemini/settings.json` общий с другими инструментами) |
 
 Гарантии правки конфигурации:
 
@@ -140,6 +160,14 @@ pwsh telemetry\packaging\Uninstall-Bridge.ps1 [-InstallRoot <abs>] [-KeepVersion
 Если что-то частично удалилось, версия может не пройти проверку manifest; тогда выполните Uninstall повторно.
 
 ## Проверка самих скриптов упаковки
+
+Кроссплатформенный набор проверок Node (`installer.mjs`, POSIX-пути и права, лаунчеры с пробелами в пути, движки JSON/TOML, `--dry-run`, идемпотентность, обновление, откат и деинсталляция во временных каталогах):
+
+```sh
+node --test telemetry/packaging/test-installer.mjs
+```
+
+Проверки через PowerShell-обёртки на Windows:
 
 ```powershell
 pwsh telemetry\packaging\Test-InstallSafety.ps1 -WorkRoot <abs, каталог не должен существовать>
