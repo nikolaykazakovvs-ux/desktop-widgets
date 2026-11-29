@@ -88,6 +88,8 @@ The Bridge itself needs Node.js 20 or newer: `npm ci` and `npm test` in `telemet
 
 Only AI Limits `xplat` is published this way; the classic widget and System Resources are not updated by this mechanism. The version is kept in one place, `xplat/Directory.Build.props`; the macOS `Info.plist` and the package inventory take it from there.
 
+Every `v*` tag starts this workflow, so tag releases of the other products in this repository with their own prefix (for example `classic-vX.Y.Z` or `resources-vX.Y.Z`). A `v*` tag that does not match the `xplat` version publishes nothing, but it runs the whole matrix and leaves a failed run.
+
 1. Raise `<Version>` in `xplat/Directory.Build.props` to a stable `X.Y.Z` (no pre-release suffix) and merge it into `main` through the usual review. The `Limits · Windows and macOS` workflow must pass on that commit.
 2. Create the tag `vX.Y.Z` on that commit (the tag must equal `v` plus the version exactly) and push it. Without the tag nothing is published.
 3. CI builds `Limits-win-x64.zip`, `Limits-osx-arm64.zip` and `Limits-osx-x64.zip`, runs the tests and the GUI checks on all three platforms, then `xplat/scripts/release.py` verifies the tag against the version, the archive inventories and hashes, and writes `SHA256SUMS.txt` and `release-manifest.json`. A tag that differs from the version fails the job without publishing.
