@@ -90,7 +90,7 @@ namespace DesktopWidgets.Limits.App
                 Add(ServiceConfig.CodexDefaults(), o.CodexCommand, codex.Collect, codex.Collect);
                 if (OperatingSystem.IsMacOS() || OperatingSystem.IsWindows())
                 {
-                    kimi = new KimiCollector(Runner, Log);
+                    kimi = new KimiCollector(Runner, Log, workspaceRoot: Paths.ConfigDirectory);
                     Add(ServiceConfig.KimiDefaults(), o.KimiCommand, kimi.Collect, (svc, gen, publish, _) => kimi.Collect(svc, gen, publish));
                     var antigravity = new AntigravityCollector(Runner, Log, executableModifiedAt: File.GetLastWriteTimeUtc);
                     Add(ServiceConfig.AntigravityDefaults(), o.AntigravityCommand, antigravity.Collect, (svc, gen, publish, _) => antigravity.Collect(svc, gen, publish));
@@ -122,13 +122,15 @@ namespace DesktopWidgets.Limits.App
                 {
                     var config = provider.Defaults.Clone();
                     state.ApplyServiceSettings(config, fixture);
+                    bool serverChanged = config.Id == "kimi" && (config.StartServer != provider.Config.StartServer ||
+                        config.Command != provider.Config.Command);
+                    if (config.Id == "kimi" && (!config.Enabled || serverChanged)) kimi?.RetireServer();
+                    if (serverChanged || config.Enabled != provider.Config.Enabled) provider.EnableVersion++;
                     if (config.Enabled != provider.Config.Enabled)
                     {
-                        provider.EnableVersion++;
                         if (!config.Enabled)
                         {
                             provider.LastIdentifiedCodex = null;
-                            if (config.Id == "kimi") kimi?.ResetServer();
                             cache?.Forget(config.Id);
                             provider.NetworkFailed = provider.RetryAfterPoll = false;
                         }
@@ -211,7 +213,7 @@ namespace DesktopWidgets.Limits.App
                 lock (gate)
                 {
                     provider.Polling = false;
-                    if (!provider.Config.Enabled && config.Id == "kimi") kimi?.ResetServer();
+                    if (config.Id == "kimi" && (!provider.Config.Enabled || provider.EnableVersion != version)) kimi?.RetireServer();
                     retry = !disposed && provider.Config.Enabled && (provider.EnableVersion != version || (provider.RetryAfterPoll && provider.NetworkFailed));
                     provider.RetryAfterPoll = false;
                 }

@@ -34,6 +34,7 @@ namespace DesktopWidgets.Limits.Core
         public int MaxProcesses;                       // 0 — без лимита
         public string WorkingDirectory;
         public bool TerminateOnDispose;
+        public bool StopOnParentExit;
         public bool ReadOnlyStartupLine; // Long-lived server: drain subsequent stdout and stderr without retaining logs.
         public IReadOnlyList<string> DropEnvPrefixes = Array.Empty<string>();   // напр. CLAUDE, ANTHROPIC
     }

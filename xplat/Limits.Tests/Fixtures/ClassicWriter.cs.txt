@@ -1,0 +1,26 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+using DesktopWidgets.Telemetry;
+
+class ClassicWriter
+{
+    static int Main(string[] args)
+    {
+        string dir = args[0];
+        using (var writer = new TelemetrySnapshotWriter(new TelemetryWriterOptions
+            { DirectoryPath = dir, FileName = "quotas-snapshot.json", Mode = "fixture", MinIntervalMs = 1 }))
+        {
+            writer.Submit(delegate { return "{\"classic\":true}"; });
+            var time = Stopwatch.StartNew();
+            while (time.Elapsed < TimeSpan.FromSeconds(25))
+            {
+                if (writer.LastError == "writer_already_running") File.WriteAllText(Path.Combine(dir, "waiting"), "");
+                if (File.Exists(Path.Combine(dir, "done"))) return writer.PublishedCount == 1 ? 0 : 1;
+                Thread.Sleep(25);
+            }
+        }
+        return 2;
+    }
+}

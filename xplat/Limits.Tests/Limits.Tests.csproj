@@ -9,6 +9,8 @@
     <PackageReference Include="xunit.v3" Version="4.0.2" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="../../telemetry/publisher-shared/TelemetrySnapshotWriter.cs" Link="classic/TelemetrySnapshotWriter.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/ClassicWriter.cs.txt" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="..\Limits.App\Limits.App.csproj" />
     <ProjectReference Include="..\Limits.Core\Limits.Core.csproj" />
     <ProjectReference Include="..\Limits.Platform\Limits.Platform.csproj" />

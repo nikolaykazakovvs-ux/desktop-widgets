@@ -47,27 +47,26 @@ namespace DesktopWidgets.Limits.Platform
                 File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
                 var open = new ProcessStartInfo("/usr/bin/open") { UseShellExecute = false };
                 foreach (var arg in new[] { "-a", "Terminal", script }) open.ArgumentList.Add(arg);
-                using var process = Process.Start(open) ?? throw new IOException("Не удалось открыть Терминал.");
-                await process.WaitForExitAsync();
-                if (process.ExitCode != 0) throw new IOException("Не удалось открыть Терминал.");
                 using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(15));
-                var started = Stopwatch.StartNew();
-                while (!File.Exists(result))
-                {
-                    await Task.Delay(400, timeout.Token);
-                    if (!File.Exists(pidFile))
-                    {
-                        if (started.Elapsed > TimeSpan.FromSeconds(45)) return null;
-                        continue;
-                    }
-                    if (!int.TryParse(await File.ReadAllTextAsync(pidFile), out int pid)) continue;
-                    try { using var shell = Process.GetProcessById(pid); if (shell.HasExited && !File.Exists(result)) return null; }
-                    catch (ArgumentException) when (!File.Exists(result)) { return null; }
-                    catch (ArgumentException) { break; }
-                }
-                return int.TryParse(await File.ReadAllTextAsync(result), out int code) ? code : null;
+                using var process = Process.Start(open) ?? throw new IOException("Не удалось открыть Терминал.");
+                await process.WaitForExitAsync(timeout.Token);
+                if (process.ExitCode != 0) throw new IOException("Не удалось открыть Терминал.");
+                return await WaitForResult(result, pidFile, timeout.Token);
             }
             finally { try { directory.Delete(true); } catch (IOException) { } }
+        }
+        internal static async Task<int?> WaitForResult(string result, string pidFile, CancellationToken token)
+        {
+            while (!File.Exists(result))
+            {
+                await Task.Delay(400, token);
+                if (!File.Exists(pidFile)) continue;
+                if (!int.TryParse(await File.ReadAllTextAsync(pidFile), out int pid)) continue;
+                try { using var shell = Process.GetProcessById(pid); if (shell.HasExited && !File.Exists(result)) return null; }
+                catch (ArgumentException) when (!File.Exists(result)) { return null; }
+                catch (ArgumentException) { break; }
+            }
+            return int.TryParse(await File.ReadAllTextAsync(result), out int code) ? code : null;
         }
     }
 }

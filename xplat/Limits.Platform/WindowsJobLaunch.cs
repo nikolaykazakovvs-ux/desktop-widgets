@@ -16,6 +16,8 @@ namespace DesktopWidgets.Limits.Platform;
 [SupportedOSPlatform("windows")]
 internal static class WindowsJobLaunch
 {
+    internal static readonly object InheritanceGate = new();
+
     [StructLayout(LayoutKind.Sequential)]
     struct Startup
     {
@@ -57,7 +59,7 @@ internal static class WindowsJobLaunch
     }
 
     public static unsafe Process Start(ProcessStartInfo info, SafeFileHandle job, AnonymousPipeServerStream input,
-        AnonymousPipeServerStream output, AnonymousPipeServerStream error)
+        AnonymousPipeServerStream output, AnonymousPipeServerStream error, Action<Process> beforeResume = null)
     {
         nint* handles = stackalloc nint[] { input.ClientSafePipeHandle.DangerousGetHandle(),
             output.ClientSafePipeHandle.DangerousGetHandle(), error.ClientSafePipeHandle.DangerousGetHandle() };
@@ -89,6 +91,7 @@ internal static class WindowsJobLaunch
             try
             {
                 _ = process.SafeHandle;
+                beforeResume?.Invoke(process);
                 if (ResumeThread(nativeThread.DangerousGetHandle()) == uint.MaxValue) throw new Win32Exception();
                 return process;
             }

@@ -11,6 +11,35 @@ namespace DesktopWidgets.Limits.Tests;
 public class StateStoreTests
 {
     [Fact]
+    public void UnreadableStartupDoesNotApplyFallbackPlacementAfterFileIsReleased()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(dir.FullName, "state.json");
+            const string original = """{"left":87,"top":23,"theme":"dark","services":{"kimi":{"enabled":true}}}""";
+            File.WriteAllText(path, original);
+            StateStore state;
+            using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                state = new StateStore(dir.FullName);
+                Assert.Null(state.Left);
+            }
+            state.SavePosition(0, 0);
+            Assert.Equal(original, File.ReadAllText(path));
+            Assert.Equal(87, state.Left);
+            Assert.Equal(23, state.Top);
+            Assert.True(state.Preferences("kimi").Enabled);
+            state.SavePosition(21, 42);
+            var next = new StateStore(dir.FullName);
+            Assert.Equal(21, next.Left);
+            Assert.Equal("dark", next.Theme);
+            Assert.True(next.Preferences("kimi").Enabled);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
     public void CleanInstallRequiresExplicitProvidersAcrossFirstSaveAndOldMacDefaultsArePreserved()
     {
         var temp = Directory.CreateTempSubdirectory("limits-provider-defaults-");

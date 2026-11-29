@@ -13,7 +13,7 @@ namespace DesktopWidgets.Limits.App
     {
         public string ConfigPath { get; }
         IDictionary<string, object> previousDraft;
-        readonly bool legacyDefaults;
+        bool legacyDefaults, needsInitialRead;
         IDictionary<string, object> values;
         public int? Left, Top;
         public bool Topmost = true, Locked, Hidden, Compact;
@@ -35,9 +35,15 @@ namespace DesktopWidgets.Limits.App
                 DesktopWidgets.Limits.Platform.PrivateFile.CleanTemps(directory, name, TimeSpan.FromDays(1));
             bool existing = File.Exists(ConfigPath);
             values = ReadDocument(ConfigPath, quarantineInvalid: true);
-            bool readable = values != null;
+            needsInitialRead = values == null;
+            Load(values, existing && File.Exists(ConfigPath));
+        }
+
+        void Load(IDictionary<string, object> document, bool existing)
+        {
+            values = document;
             values ??= new Dictionary<string, object>();
-            legacyDefaults = existing && readable && File.Exists(ConfigPath) && Json.Get(values, "providerDefaults") as string != "opt-in";
+            legacyDefaults = existing && document != null && Json.Get(values, "providerDefaults") as string != "opt-in";
             Left = (int?)Json.Num(Json.Get(values, "left"));
             Top = (int?)Json.Num(Json.Get(values, "top"));
             Topmost = Json.Bool(Json.Get(values, "topmost")) ?? true;
@@ -192,6 +198,14 @@ namespace DesktopWidgets.Limits.App
                 // An editor can change state.json while the widget runs. Write only fields changed by this session.
                 var latest = ReadDocument(ConfigPath);
                 if (latest == null) return false;
+                if (needsInitialRead)
+                {
+                    // The UI draft (including automatic placement) was built from fallback values.
+                    // Recover the original baseline before accepting any subsequent edit.
+                    Load(latest, File.Exists(ConfigPath));
+                    needsInitialRead = false;
+                    return false;
+                }
                 var output = File.Exists(ConfigPath) ? MergeChanges(previousDraft, document, latest) : document;
                 using (var stream = DesktopWidgets.Limits.Platform.PrivateFile.CreateNew(tmp))
                 {

@@ -87,6 +87,29 @@ namespace DesktopWidgets.Telemetry
 
         void Run()
         {
+            try
+            {
+                while (true)
+                {
+                    lock (gate) if (stopping) return;
+                    PublishUntilStopped();
+                    if (lastError != "writer_already_running") return;
+                    lock (gate)
+                    {
+                        if (stopping) return;
+                        Monitor.Wait(gate, 1000);
+                    }
+                }
+            }
+            finally
+            {
+                lock (gate) { stopping = true; pending = null; }
+                wake.Dispose();
+            }
+        }
+
+        void PublishUntilStopped()
+        {
             Mutex mutex = null;
             FileStream pathLock = null;
             bool owned = false;
@@ -154,12 +177,10 @@ namespace DesktopWidgets.Telemetry
             catch (Exception) { lastError = "publisher_start_failed"; }
             finally
             {
-                lock (gate) { stopping = true; pending = null; }
                 if (pathLock != null) pathLock.Dispose();
                 // Mutex ownership belongs to this thread; only this thread releases it.
                 if (owned) mutex.ReleaseMutex();
                 if (mutex != null) mutex.Dispose();
-                wake.Dispose();
             }
         }
 
@@ -442,7 +463,7 @@ namespace DesktopWidgets.Telemetry
 
         public void Dispose()
         {
-            lock (gate) { if (stopping) return; stopping = true; pending = null; wake.Set(); }
+            lock (gate) { if (stopping) return; stopping = true; pending = null; Monitor.PulseAll(gate); wake.Set(); }
             if (Thread.CurrentThread != worker) worker.Join(1500);
         }
     }

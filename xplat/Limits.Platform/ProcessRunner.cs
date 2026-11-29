@@ -179,7 +179,7 @@ namespace DesktopWidgets.Limits.Platform
             catch (UnauthorizedAccessException) { return null; }
         }
 
-        ProcessStartInfo StartInfo(CliRequest req, bool stdin)
+        internal ProcessStartInfo StartInfo(CliRequest req, bool stdin)
         {
             var psi = new ProcessStartInfo(req.Exe)
             {
@@ -189,6 +189,29 @@ namespace DesktopWidgets.Limits.Platform
                 WorkingDirectory = req.WorkingDirectory ?? Os.Home
             };
             if (OperatingSystem.IsWindows()) WindowsCliLogin.SetCommand(psi, req.Exe, req.Args);
+            else if (req.StopOnParentExit)
+            {
+                // bash monitor mode gives the server a dedicated process group. A separate
+                // reader receives EOF even on SIGKILL of the widget and terminates that group.
+                psi.FileName = "/bin/bash";
+                psi.ArgumentList.Add("-c");
+                psi.ArgumentList.Add("""
+                    set -m
+                    "$@" </dev/null &
+                    server=$!
+                    { while IFS= read -r line; do :; done; kill -KILL -- "-$server" 2>/dev/null; } <&0 &
+                    watcher=$!
+                    wait "$server"
+                    status=$?
+                    kill -KILL -- "-$server" 2>/dev/null
+                    kill -KILL -- "-$watcher" 2>/dev/null
+                    wait "$watcher" 2>/dev/null
+                    exit "$status"
+                    """);
+                psi.ArgumentList.Add("widget-server");
+                psi.ArgumentList.Add(req.Exe);
+                foreach (var arg in req.Args) psi.ArgumentList.Add(arg);
+            }
             else foreach (var a in req.Args) psi.ArgumentList.Add(a);
             foreach (var k in psi.Environment.Keys.ToArray())
                 if (req.DropEnvPrefixes.Any(p => k.StartsWith(p, StringComparison.OrdinalIgnoreCase))) psi.Environment.Remove(k);
@@ -249,13 +272,22 @@ namespace DesktopWidgets.Limits.Platform
                     Process process = null;
                     try
                     {
-                        input = new(PipeDirection.Out, HandleInheritability.Inheritable);
-                        output = new(PipeDirection.In, HandleInheritability.Inheritable);
-                        error = new(PipeDirection.In, HandleInheritability.Inheritable);
-                        process = WindowsJobLaunch.Start(info, job, input, output, error);
-                        input.DisposeLocalCopyOfClientHandle();
-                        output.DisposeLocalCopyOfClientHandle();
-                        error.DisposeLocalCopyOfClientHandle();
+                        lock (WindowsJobLaunch.InheritanceGate)
+                        {
+                            try
+                            {
+                                input = new(PipeDirection.Out, HandleInheritability.Inheritable);
+                                output = new(PipeDirection.In, HandleInheritability.Inheritable);
+                                error = new(PipeDirection.In, HandleInheritability.Inheritable);
+                                process = WindowsJobLaunch.Start(info, job, input, output, error);
+                            }
+                            finally
+                            {
+                                input?.DisposeLocalCopyOfClientHandle();
+                                output?.DisposeLocalCopyOfClientHandle();
+                                error?.DisposeLocalCopyOfClientHandle();
+                            }
+                        }
                         if (!stdin) input.Dispose();
                         child = new(this, process, job, stdin ? new StreamWriter(input, new UTF8Encoding(false)) : null,
                             new StreamReader(output, Encoding.UTF8), new StreamReader(error, Encoding.UTF8));

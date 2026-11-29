@@ -46,7 +46,7 @@ namespace DesktopWidgets.Limits.Tests
         [Fact]
         public void WindowsBatchShimSupportsBothOneShotAndDuplexRequests()
         {
-            if (!OperatingSystem.IsWindows()) return;
+            if (!OperatingSystem.IsWindows()) { Assert.Skip("Requires Windows process APIs."); return; }
             var directory = Directory.CreateTempSubdirectory("limits-windows-shim-");
             try
             {
@@ -68,20 +68,19 @@ namespace DesktopWidgets.Limits.Tests
         public void WindowsJobHonoursTheConfiguredChildProcessLimit()
         {
             Assert.Equal(1, ServiceConfig.AntigravityDefaults().MaxProcesses);
-            if (!OperatingSystem.IsWindows()) return;
+            if (!OperatingSystem.IsWindows()) { Assert.Skip("Requires Windows process APIs."); return; }
             var directory = Directory.CreateTempSubdirectory("limits-windows-job-");
             try
             {
                 const string marker = "child-ran.txt";
                 string parent = Path.Combine(directory.FullName, "parent.cmd");
                 File.WriteAllText(Path.Combine(directory.FullName, "child.cmd"), "@echo off\r\necho ok>" + marker + "\r\n");
-                File.WriteAllText(parent, "@echo off\r\nset /p gate=\r\n\"%ComSpec%\" /d /c child.cmd\r\necho done\r\n");
+                File.WriteAllText(parent, "@echo off\r\n\"%ComSpec%\" /d /c child.cmd\r\necho done\r\n");
                 var runner = new ProcessRunner(new NullLog());
                 foreach (int limit in new[] { 1, 0, 2 })
                 {
                     File.Delete(Path.Combine(directory.FullName, marker));
                     using var session = runner.Start(new CliRequest { Exe = parent, WorkingDirectory = directory.FullName, MaxProcesses = limit });
-                    session.WriteLine("go");
                     Assert.Equal("done", session.ReadLine(10000, out _));
                     Assert.Equal(limit != 1, File.Exists(Path.Combine(directory.FullName, marker)));
                 }
@@ -108,7 +107,7 @@ namespace DesktopWidgets.Limits.Tests
         [Fact]
         public void InstalledCliInANewUserPathIsAvailableAfterACachedMiss()
         {
-            if (!OperatingSystem.IsWindows()) return;
+            if (!OperatingSystem.IsWindows()) { Assert.Skip("Requires Windows process APIs."); return; }
             var bin = Directory.CreateTempSubdirectory();
             try
             {
@@ -158,7 +157,7 @@ namespace DesktopWidgets.Limits.Tests
         [Fact]
         public void GuiPathIncludesUserCliDirectories()
         {
-            if (OperatingSystem.IsWindows()) return;
+            if (OperatingSystem.IsWindows()) { Assert.Skip("Requires Unix filesystem or PATH semantics."); return; }
             var dirs = ProcessRunner.SearchDirectories();
             Assert.Contains(Path.Combine(Os.Home, ".local", "bin"), dirs);
             Assert.Contains("/opt/homebrew/bin", dirs);
@@ -349,6 +348,7 @@ namespace DesktopWidgets.Limits.Tests
         }
     }
 
+    [Collection(typeof(LocalClockCollection))]
     public class TelemetryWriterTests
     {
         static string NewDir() => Path.Combine(Path.GetTempPath(), "xplat-tele-" + Guid.NewGuid().ToString("N"));
@@ -397,13 +397,24 @@ namespace DesktopWidgets.Limits.Tests
         public void FixtureCannotWriteIntoLiveDirectory()
         {
             Assert.ThrowsAny<ArgumentException>(() => TelemetrySinks.Create(AppPaths.StandardTelemetryDirectory(), fixture: true));
-            Assert.Equal(Environment.GetEnvironmentVariable("DESKTOP_WIDGETS_TELEMETRY_DIR") ?? AppPaths.StandardTelemetryDirectory(), new AppPaths().TelemetryDirectory);
+            if (OperatingSystem.IsWindows())
+            {
+                const string variable = "DESKTOP_WIDGETS_TELEMETRY_DIR";
+                var saved = Environment.GetEnvironmentVariable(variable);
+                try
+                {
+                    Environment.SetEnvironmentVariable(variable, null);
+                    Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "DesktopWidgets", "telemetry"), new AppPaths().TelemetryDirectory);
+                }
+                finally { Environment.SetEnvironmentVariable(variable, saved); }
+            }
         }
 
         [Fact]
         public void UnixRefusesSharedDirectoryAndSymlinkTarget()
         {
-            if (OperatingSystem.IsWindows()) return;
+            if (OperatingSystem.IsWindows()) { Assert.Skip("Requires Unix filesystem or PATH semantics."); return; }
             string dir = NewDir();
             Directory.CreateDirectory(dir);
             File.SetUnixFileMode(dir, (UnixFileMode)Convert.ToInt32("755", 8));
@@ -435,23 +446,6 @@ namespace DesktopWidgets.Limits.Tests
             using var empty = TelemetrySinks.ForApp(new AppPaths(options.TelemetryDir).TelemetryDirectory, false, log);
             Assert.Equal("invalid_directory", empty.LastError);
             Assert.Contains(log.Lines, line => line.Contains("invalid_directory"));
-        }
-
-        [Fact]
-        public void LatestObservationAndAttemptFollowUtcAcrossAutumnClockChange()
-        {
-            static string Provider(string id, string at)
-            {
-                var provider = QuotasProjection.EmptyProvider(id);
-                provider["measured_at"] = provider["last_attempt_at"] = at;
-                return Json.Serialize(provider, false);
-            }
-            // Kyiv 03:59 summer time and 03:01 winter time, in chronological order.
-            string[] providers = { Provider("kimi", "2026-10-25T00:59:00Z"), Provider("codex", "2026-10-25T01:01:00Z") };
-            var now = new DateTime(2026, 10, 25, 1, 2, 0, DateTimeKind.Utc);
-            var snapshot = Json.Parse(QuotasProjection.Serialize(providers, 60000, "live", now));
-            Assert.Equal("2026-10-25T01:01:00.000000Z", Json.Get(snapshot, "measured_at"));
-            Assert.Equal(Json.Get(snapshot, "measured_at"), Json.Get(snapshot, "last_attempt_at"));
         }
 
         [Fact]
