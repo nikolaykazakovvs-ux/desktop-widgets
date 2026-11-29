@@ -182,12 +182,36 @@ export function getCurrentUserSid() {
   return currentUserSid;
 }
 
+const SDDL_DOMAIN_RID_MAP = {
+  LA: '500',
+  LG: '501',
+  DA: '512',
+  DU: '513',
+  DG: '514',
+  CA: '517',
+  SA: '518',
+  EA: '519',
+  PA: '520',
+};
+
+export function expandSddlSid(sid, currentSid) {
+  if (!sid) return '';
+  const s = String(sid).toUpperCase();
+  if (s === 'SY') return 'S-1-5-18';
+  if (s === 'BA') return 'S-1-5-32-544';
+  const rid = SDDL_DOMAIN_RID_MAP[s];
+  if (rid && currentSid) {
+    const m = String(currentSid).toUpperCase().match(/^(S-1-5-21(?:-\d+)+)-\d+$/);
+    if (m) return `${m[1]}-${rid}`;
+  }
+  return s;
+}
+
 export function isTrustedSid(sid, currentSid) {
   if (!sid) return false;
-  const s = sid.toUpperCase();
-  if (s === 'SY' || s === 'S-1-5-18') return true;
-  if (s === 'BA' || s === 'S-1-5-32-544') return true;
-  if (currentSid && (s === currentSid.toUpperCase())) return true;
+  const expanded = expandSddlSid(sid, currentSid);
+  if (expanded === 'S-1-5-18' || expanded === 'S-1-5-32-544') return true;
+  if (currentSid && expanded === String(currentSid).toUpperCase()) return true;
   return false;
 }
 

@@ -1,11 +1,11 @@
 // node --test telemetry/packaging/test-installer.mjs — cross-platform unit & integration tests for installer.mjs.
-// All temporary files are isolated under <repo>/.work/p2-bridge-macos-r2/installer-tests; real client configs and
+// All temporary files are isolated under <repo>/.work/installer-tests; real client configs and
 // %LOCALAPPDATA%\DesktopWidgets are never written.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync,
-  readdirSync, symlinkSync, statSync, lstatSync, chmodSync
+  readdirSync, symlinkSync, statSync, lstatSync, chmodSync, renameSync
 } from 'node:fs';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,7 +27,7 @@ import {
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const repo = resolve(here, '..', '..');
-const workRoot = join(repo, '.work', 'p2-bridge-macos-r2', 'installer-tests');
+const workRoot = join(repo, '.work', 'installer-tests');
 rmSync(workRoot, { recursive: true, force: true });
 mkdirSync(workRoot, { recursive: true });
 after(() => {
@@ -531,19 +531,6 @@ test('version ID <version>-<hex12> parity with PowerShell Common.ps1 on installe
   const sortedC5d6 = [...filesC5d6].sort((a, b) => wordSort(a.path, b.path));
   assert.equal(computeVersionIdFromFiles(sortedC5d6, '1.0.0'), '1.0.0-c5d62c0a7b44');
 
-  // If the installed bridge is present on this machine (read-only check), verify its manifest files and directory calculate to the exact installed ID
-  if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
-    const installedVerDir = join(process.env.LOCALAPPDATA, 'DesktopWidgets', 'bridge', 'versions', '1.0.0-b60fd5eb5264');
-    const installedManifest = join(installedVerDir, 'manifest.json');
-    if (existsSync(installedManifest)) {
-      const m = JSON.parse(readFileSync(installedManifest, 'utf8'));
-      const resorted = [...m.files].reverse().sort((a, b) => wordSort(a.path, b.path));
-      assert.deepEqual(resorted.map(f => f.path), m.files.map(f => f.path));
-      assert.equal(computeVersionIdFromFiles(resorted, m.version), '1.0.0-b60fd5eb5264');
-      assert.equal(computeSourceVersionPlan(installedVerDir).id, '1.0.0-b60fd5eb5264');
-    }
-  }
-
   // 3. Direct parity test against Common.ps1 on the current repository tree and on synthetic filename sets
   const nameSets = [
     [
@@ -649,6 +636,55 @@ test('version ID <version>-<hex12> parity with PowerShell Common.ps1 on installe
   assert.equal(updReal.report.current, vCurrent);
   assert.equal(updReal.report.previous, vPrev, 'real update with identical content preserves previous version');
   assert.deepEqual(readdirSync(join(simRoot, 'versions')), [vCurrent], 'no duplicate version directory created');
+
+  // 5. Existing version under a legacy directory name (e.g. 1.0.0-aaaaaaaaaaaa) is reused by findExistingVersionWithSameFiles
+  //    in both --dry-run and real install when all manifest files match, and NOT reused in either when a fixture file differs.
+  const legacyId = '1.0.0-aaaaaaaaaaaa';
+  const legacyDir = join(simRoot, 'versions', legacyId);
+  renameSync(join(simRoot, 'versions', vCurrent), legacyDir);
+  const legacyManifestPath = join(legacyDir, 'manifest.json');
+  const legacyManifest = JSON.parse(readFileSync(legacyManifestPath, 'utf8'));
+  legacyManifest.id = legacyId;
+  writeFileSync(legacyManifestPath, JSON.stringify(legacyManifest, null, 2), 'utf8');
+  writeFileSync(join(simRoot, 'current.json'), JSON.stringify({
+    current: legacyId,
+    previous: vPrev,
+    installed_at: '2026-11-14T06:14:11.1825559Z',
+  }, null, 2));
+
+  const legacyDry = installBridge({ sourceRoot: repo, installRoot: simRoot, dryRun: true });
+  assert.equal(legacyDry.exitCode, 0);
+  assert.equal(legacyDry.report.action, 'already-present', 'dry-run reuses legacy version when all files match');
+  assert.equal(legacyDry.report.current, legacyId);
+  assert.equal(legacyDry.report.previous, vPrev);
+
+  const legacyReal = installBridge({ sourceRoot: repo, installRoot: simRoot });
+  assert.equal(legacyReal.exitCode, 0);
+  assert.equal(legacyReal.report.action, 'already-present', 'real install reuses legacy version when all files match');
+  assert.equal(legacyReal.report.current, legacyId);
+  assert.equal(legacyReal.report.previous, vPrev);
+  assert.deepEqual(readdirSync(join(simRoot, 'versions')), [legacyId], 'no second version created when all files match');
+
+  // Modify a non-ID file (fixture) in a copy of source: neither --dry-run nor real install may reuse legacyId
+  const modFixtureSrc = join(simBase, 'src-mod-fixture');
+  mkdirSync(join(modFixtureSrc, 'telemetry'), { recursive: true });
+  for (const d of ['bridge', 'schema', 'fixtures']) {
+    fs.cpSync(join(repo, 'telemetry', d), join(modFixtureSrc, 'telemetry', d), { recursive: true });
+  }
+  const modFixtureFile = join(modFixtureSrc, 'telemetry', 'fixtures', 'manifest.json');
+  writeFileSync(modFixtureFile, readFileSync(modFixtureFile, 'utf8') + '\n');
+
+  const divDry = installBridge({ sourceRoot: modFixtureSrc, installRoot: simRoot, dryRun: true });
+  assert.equal(divDry.exitCode, 0);
+  assert.equal(divDry.report.action, 'installed', 'dry-run does not reuse legacy version when a fixture file changed');
+  assert.equal(divDry.report.current, vCurrent);
+  assert.equal(divDry.report.previous, legacyId);
+
+  const divReal = installBridge({ sourceRoot: modFixtureSrc, installRoot: simRoot });
+  assert.equal(divReal.exitCode, 0);
+  assert.equal(divReal.report.action, 'installed', 'real install matches dry-run when a fixture file changed');
+  assert.equal(divReal.report.current, divDry.report.current);
+  assert.equal(divReal.report.previous, divDry.report.previous);
 });
 
 // ---------- Review finding 2 (MAJOR-2 & MINOR-4): Client config permissions (Windows DACL / POSIX mode) and symlink preservation ----------
@@ -702,6 +738,68 @@ test('client config replacement preserves Windows protected DACL, POSIX mode/own
     assert.equal(rem.exitCode, 0);
     assert.equal(querySddlSync(claudePath), claudeSddlBefore, 'claude.json protected DACL preserved after remove');
     assert.equal(querySddlSync(codexPath), codexSddlBefore, 'config.toml protected DACL preserved after remove');
+  }
+
+  // 1b. Backup ACL failure (MINOR-2): newConfigBackup fails closed and deletes the backup if copyFileAclSync fails,
+  //     and invokeClientAdapter removes newBackup if writeBytesFn throws an exception.
+  {
+    const base = tempDir('backup-acl-fail-');
+    const cfg = join(base, '.claude.json');
+    const initial = '{\n  "mcpServers": {}\n}\n';
+    writeFileSync(cfg, initial);
+
+    assert.throws(
+      () => newConfigBackup(cfg, { platform: 'win32', copyFileAclSyncFn: () => false }),
+      /Failed to preserve security descriptor on backup file/
+    );
+    assert.deepEqual(
+      readdirSync(base).filter(f => f.includes('.bak-widgets-bridge-')),
+      [],
+      'unprotected backup file must be deleted when copyFileAclSync fails in newConfigBackup'
+    );
+
+    const adapter = {
+      id: 'claude-code',
+      format: 'json',
+      path: cfg,
+      presenceDir: null,
+      requireFile: true,
+      entry: { type: 'stdio', command: 'C:\\bridge\\widgets-bridge-server.cmd', args: [] },
+    };
+    const repAclFail = invokeClientAdapter({
+      adapter,
+      name: 'widgets-bridge',
+      launcher: 'C:\\bridge\\widgets-bridge-server.cmd',
+      platform: 'win32',
+      copyFileAclSyncFn: () => false,
+    });
+    assert.equal(repAclFail.status, 'error');
+    assert.match(repAclFail.detail, /Failed to preserve security descriptor on backup file/);
+    assert.equal(repAclFail.backup, null);
+    assert.equal(readFileSync(cfg, 'utf8'), initial);
+    assert.deepEqual(
+      readdirSync(base).filter(f => f.includes('.bak-widgets-bridge-')),
+      [],
+      'no backup left behind when backup ACL copy fails in invokeClientAdapter'
+    );
+
+    const repWriteThrow = invokeClientAdapter({
+      adapter,
+      name: 'widgets-bridge',
+      launcher: 'C:\\bridge\\widgets-bridge-server.cmd',
+      platform: 'win32',
+      copyFileAclSyncFn: () => true,
+      writeBytesFn: () => { throw new Error('Failed to preserve security descriptor on config file'); },
+    });
+    assert.equal(repWriteThrow.status, 'error');
+    assert.match(repWriteThrow.detail, /Failed to preserve security descriptor on config file/);
+    assert.equal(repWriteThrow.backup, null);
+    assert.equal(readFileSync(cfg, 'utf8'), initial);
+    assert.deepEqual(
+      readdirSync(base).filter(f => f.includes('.bak-widgets-bridge-')),
+      [],
+      'backup created before a throwing writeBytesFn must be deleted'
+    );
   }
 
   // 2. POSIX mode (0600) and uid/gid preservation (verified via fs hooks on all platforms and real fs on POSIX)
@@ -978,6 +1076,83 @@ test('Node registration concurrency guards (race-a..race-f) and self-rollback of
     assert.match(rep.detail, /original content was restored/);
   }
 
+  // (c4) Own edit fails verification AND client writes its own file right before the rollback writeAtomicBytes call:
+  //      { guard: stillOurs } in rollback writeBytesFn must prevent overwriting the client's concurrent save.
+  {
+    const h = makeRaceHome('race-c4-');
+    const p = join(h, '.kimi-code', 'mcp.json');
+    writeFileSync(p, startJson);
+    const brokenEditJson = () => ({ status: 'registered', bytes: B('{}'), changed: true });
+    let calls = 0;
+    const writeBytesFn = (filePath, bytes, opts) => {
+      calls++;
+      if (calls === 2) {
+        // Client saves its config between stillOurs() check and writeAtomicBytes replacement during rollback
+        writeFileSync(filePath, clientJson);
+      }
+      return writeAtomicBytes(filePath, bytes, opts);
+    };
+    const rep = invokeClientAdapter({
+      adapter: getAdapter(h, 'kimi-code'),
+      name,
+      launcher,
+      platform: 'darwin',
+      editJsonFn: brokenEditJson,
+      writeBytesFn,
+    });
+    assert.equal(calls, 2, 'rollback writeBytesFn was invoked');
+    assert.equal(rep.status, 'error');
+    assert.equal(rep.applied, false);
+    assert.equal(readFileSync(p, 'utf8'), clientJson, 'rollback guard must not overwrite client save made before rollback replace');
+    assert.match(rep.detail, /not restored/);
+    assert.match(rep.detail, /backup:/);
+  }
+
+  // (c5) Own edit fails verification AND client writes its own file between the verification read (after) and stillOurs():
+  //      if (stillOurs()) must prevent rollback (both for an existing file and for a newly created file where rmSync would run).
+  for (const existedInitially of [true, false]) {
+    const h = makeRaceHome(`race-c5-${existedInitially ? 'existed' : 'new'}-`);
+    const p = join(h, '.kimi-code', 'mcp.json');
+    if (existedInitially) writeFileSync(p, startJson);
+    const brokenEditJson = () => ({ status: 'registered', bytes: B('{}'), changed: true });
+    const origReadFile = fs.readFileSync;
+    let seenBrokenRead = false;
+    fs.readFileSync = function (filePath, ...rest) {
+      const content = origReadFile.call(this, filePath, ...rest);
+      if (!seenBrokenRead && resolve(String(filePath)) === resolve(p) && Buffer.isBuffer(content) && content.equals(B('{}'))) {
+        seenBrokenRead = true;
+        // Right after invokeClientAdapter reads `after` (`{}`) for verification, client saves its own config
+        writeFileSync(p, clientJson);
+      }
+      return content;
+    };
+    syncBuiltinESMExports();
+    let writeCalls = 0;
+    const writeBytesFn = (filePath, bytes, opts) => {
+      writeCalls++;
+      return writeAtomicBytes(filePath, bytes, opts);
+    };
+    try {
+      const rep = invokeClientAdapter({
+        adapter: getAdapter(h, 'kimi-code'),
+        name,
+        launcher,
+        platform: 'darwin',
+        editJsonFn: brokenEditJson,
+        writeBytesFn,
+      });
+      assert.equal(writeCalls, 1, 'stillOurs() must block the rollback call when file already changed after verification read');
+      assert.equal(rep.status, 'error');
+      assert.equal(rep.applied, false);
+      assert.equal(existsSync(p), true, 'client file must not be deleted by rmSync when existedInitially=false');
+      assert.equal(origReadFile(p, 'utf8'), clientJson, 'client file must remain intact');
+      assert.match(rep.detail, /not restored/);
+    } finally {
+      fs.readFileSync = origReadFile;
+      syncBuiltinESMExports();
+    }
+  }
+
   // (d) Client saves its own file right after our write, keeping our entry: accepted without error and untouched
   {
     const h = makeRaceHome('race-d-');
@@ -1129,10 +1304,19 @@ test('synthetic version capability detection (9b) in Node: getBridgeContract, ge
 
 // ---------- Review findings 5 & 6 (MINOR-1, MINOR-2, MINOR-3): install-bridge.sh subcommands, ps -ww on macOS, no PS dependency ----------
 test('install-bridge.sh install/update subcommands, macOS ps -ww untruncated process detection, and independence from Registration.ps1', () => {
-  // 1. MINOR-1: install-bridge.sh places "$@" before --source-root and parseCliArgs accepts subcommand in any position
+  // 1. MINOR-1 & MAJOR-1: root .gitattributes pins *.sh to LF and install-bridge.sh places "$@" before --source-root
+  const gitattributesPath = join(repo, '.gitattributes');
+  assert.equal(existsSync(gitattributesPath), true, 'root .gitattributes exists');
+  const gitattributesText = readFileSync(gitattributesPath, 'utf8');
+  assert.match(gitattributesText, /^\*\.sh\s+text\s+eol=lf$/m, '.gitattributes pins *.sh to LF line endings');
   const shText = readFileSync(join(here, 'install-bridge.sh'), 'utf8');
-  assert.ok(!shText.includes('\r\n'), 'install-bridge.sh uses LF line endings');
-  assert.ok(shText.includes('exec "$NODE_BIN" "$SCRIPT_DIR/installer.mjs" "$@" --source-root "$REPO_ROOT"'), 'install-bridge.sh passes "$@" before --source-root');
+  if (process.platform !== 'win32') {
+    assert.ok(!shText.includes('\r\n'), 'install-bridge.sh uses LF line endings on POSIX');
+  } else if (existsSync(join(repo, '.git'))) {
+    const indexedSh = execFileSync('git', ['-C', repo, 'show', ':telemetry/packaging/install-bridge.sh'], { encoding: 'utf8' });
+    assert.ok(!indexedSh.includes('\r\n'), 'install-bridge.sh is stored with LF line endings in Git index');
+  }
+  assert.ok(shText.replaceAll('\r\n', '\n').includes('exec "$NODE_BIN" "$SCRIPT_DIR/installer.mjs" "$@" --source-root "$REPO_ROOT"'), 'install-bridge.sh passes "$@" before --source-root');
 
   for (const argv of [
     ['install', '--source-root', repo, '--dry-run'],

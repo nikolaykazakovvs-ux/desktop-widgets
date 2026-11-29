@@ -1,5 +1,5 @@
 // node --test telemetry/bridge/test.mjs — differential parity with contract.py, reader, CLI, MCP, concurrency.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, renameSync, rmSync, statSync, readdirSync, symlinkSync, existsSync, chmodSync, realpathSync } from 'node:fs';
@@ -9,7 +9,8 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { parseStrictJson, validateDocument, deriveOutput, deepEqual, instant, ageMs, ContractError, outputSchema, schemaIssuePaths } from './core.mjs';
 import { parseArgs } from './options.mjs';
-import { TelemetryReader, loadFixture, ConfigError, getCurrentUserSid, extractSid, verifySddl, verifyPosixSecurity, assertPrivateSecurity, aclVerificationCache, assertLocalAbsolute, standardDesktopWidgetsRoot, standardLiveDir, resolveTelemetryDir, canonicalPath, same, within } from './reader.mjs';
+import { TelemetryReader, loadFixture, ConfigError, getCurrentUserSid, extractSid, expandSddlSid, isTrustedSid, verifySddl, verifyPosixSecurity, assertPrivateSecurity, aclVerificationCache, assertLocalAbsolute, standardDesktopWidgetsRoot, standardLiveDir, resolveTelemetryDir, canonicalPath, same, within } from './reader.mjs';
+import { setPrivateAclSync, closeSddlHelper } from './sddl-helper.mjs';
 import { diagnosticsSchema, validateDiagnostics, scanPackageOverlays, securityDetail, DIAGNOSTICS_SCHEMA_VERSION } from './diagnostics.mjs';
 import fs, { linkSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -19,8 +20,9 @@ if (process.platform !== 'win32') process.umask(0o077);
 const here = fileURLToPath(new URL('.', import.meta.url));
 const repo = join(here, '..', '..');
 const fixtures = join(repo, 'telemetry', 'fixtures');
-const work = join(repo, '.work', 'p2-bridge-macos-r2', 'bridge-tests');
+const work = join(repo, '.work', 'bridge-tests');
 mkdirSync(work, { recursive: true });
+after(() => closeSddlHelper());
 const AS_OF = '2026-01-01T12:00:00Z';
 const python = process.env.PYTHON || 'python';
 const fixtureJson = (id, name) => readFileSync(join(fixtures, id, name), 'utf8');
@@ -64,20 +66,34 @@ test('stored fixture outputs validate and re-derive identically', () => {
   }
 });
 
-function liveDir(files = { hardware: liveDoc('normal', 'hardware-snapshot.json'), quotas: liveDoc('normal', 'quotas-snapshot.json') }) {
-  const dir = tempDir('live-');
+function setPrivateDir(dir) {
   if (process.platform === 'win32') {
-    const sid = getCurrentUserSid();
-    if (sid) {
-      try {
-        execFileSync('icacls.exe', [dir, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F']);
-      } catch {}
+    if (!setPrivateAclSync(dir, { isDir: true })) {
+      throw new Error(`Failed to set private directory ACL and owner on ${dir}`);
     }
+    aclVerificationCache.delete(dir.toLowerCase());
   } else {
     chmodSync(dir, 0o700);
   }
-  if (files.hardware) writeFileSync(join(dir, 'hardware-snapshot.json'), typeof files.hardware === 'string' ? files.hardware : JSON.stringify(files.hardware), { mode: 0o600 });
-  if (files.quotas) writeFileSync(join(dir, 'quotas-snapshot.json'), typeof files.quotas === 'string' ? files.quotas : JSON.stringify(files.quotas), { mode: 0o600 });
+}
+
+function writePrivateFile(filePath, content) {
+  writeFileSync(filePath, content, { mode: 0o600 });
+  if (process.platform === 'win32') {
+    if (!setPrivateAclSync(filePath, { isDir: false })) {
+      throw new Error(`Failed to set private file ACL and owner on ${filePath}`);
+    }
+    aclVerificationCache.delete(filePath.toLowerCase());
+  } else {
+    chmodSync(filePath, 0o600);
+  }
+}
+
+function liveDir(files = { hardware: liveDoc('normal', 'hardware-snapshot.json'), quotas: liveDoc('normal', 'quotas-snapshot.json') }) {
+  const dir = tempDir('live-');
+  setPrivateDir(dir);
+  if (files.hardware) writePrivateFile(join(dir, 'hardware-snapshot.json'), typeof files.hardware === 'string' ? files.hardware : JSON.stringify(files.hardware));
+  if (files.quotas) writePrivateFile(join(dir, 'quotas-snapshot.json'), typeof files.quotas === 'string' ? files.quotas : JSON.stringify(files.quotas));
   return dir;
 }
 
@@ -149,9 +165,19 @@ test('owner/DACL security: reader rejects snapshot or directory with untrusted o
   if (process.platform !== 'win32') return;
   const userSid = getCurrentUserSid();
 
-  // W2-5: Unit tests on verifySddl whitelist of ACE types and untrusted owner
+  // W2-5: Unit tests on verifySddl whitelist of ACE types, elevated Administrators owner (BA) and Local Administrator (LA, RID 500)
   assert.equal(verifySddl('O:SYG:SYD:(A;;FA;;;SY)(A;;FA;;;BA)', userSid).ok, true, 'pure system/admin is ok');
   assert.equal(verifySddl(`O:${userSid}G:SYD:(A;;FA;;;${userSid})`, userSid).ok, true, 'pure current user is ok');
+  assert.equal(verifySddl(`O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${userSid})`, userSid).ok, true, 'elevated process default owner BA (Administrators) is trusted');
+  assert.equal(verifySddl(`O:S-1-5-32-544G:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${userSid})`, userSid).ok, true, 'numeric S-1-5-32-544 owner is trusted');
+  const rid500Sid = 'S-1-5-21-11111111-22222222-33333333-500';
+  const rid1000Sid = 'S-1-5-21-11111111-22222222-33333333-1000';
+  assert.equal(expandSddlSid('LA', rid500Sid), rid500Sid);
+  assert.equal(isTrustedSid('LA', rid500Sid), true, 'LA alias matches built-in Local Administrator RID 500');
+  assert.equal(isTrustedSid('LA', rid1000Sid), false, 'LA alias is not trusted as current user when current user is RID 1000');
+  assert.equal(verifySddl('O:LAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)', rid500Sid).ok, true, 'SDDL with O:LA and ACE LA is accepted for RID 500 runneradmin');
+  assert.equal(verifySddl('O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)', rid500Sid).ok, true, 'SDDL with O:BA and ACE LA is accepted for elevated RID 500 runneradmin');
+  assert.equal(verifySddl('O:LAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)', rid1000Sid).ok, false, 'SDDL with O:LA and ACE LA is rejected for non-500 user');
 
   // Allow types with untrusted trustee (WD = Everyone) must fail
   assert.equal(verifySddl(`O:${userSid}G:SYD:(OA;;FA;;;WD)`, userSid).ok, false, 'OA allow with WD must fail');
@@ -191,6 +217,19 @@ test('owner/DACL security: reader rejects snapshot or directory with untrusted o
   } catch (err) {
     assert.equal(err.status || err.message, 'access_denied');
   }
+
+  // 3. Explicit and inherited broad ACEs on a parent/child directory are completely replaced by setPrivateDir + writePrivateFile
+  const broadParent = tempDir('broad-parent-');
+  execFileSync('icacls.exe', [broadParent, '/grant', '*S-1-1-0:(OI)(CI)(M)', '*S-1-5-32-545:(OI)(CI)(RX)']);
+  const childInBroad = join(broadParent, 'telemetry');
+  mkdirSync(childInBroad, { recursive: true });
+  execFileSync('icacls.exe', [childInBroad, '/grant', '*S-1-5-32-545:(OI)(CI)(RX)']);
+  setPrivateDir(childInBroad);
+  writePrivateFile(join(childInBroad, 'hardware-snapshot.json'), JSON.stringify(liveDoc('normal', 'hardware-snapshot.json')));
+  writePrivateFile(join(childInBroad, 'quotas-snapshot.json'), JSON.stringify(liveDoc('normal', 'quotas-snapshot.json')));
+  const cleanedOut = new TelemetryReader({ directory: childInBroad, clock: AS_OF }).read();
+  assert.equal(cleanedOut.hardware_state.read_status, 'ok');
+  assert.equal(cleanedOut.subscription_quotas.read_status, 'ok');
 });
 
 test('concurrent atomic replacement: no partial JSON, bounded retries', { timeout: 30000 }, async () => {
@@ -341,11 +380,11 @@ const SCHEMA_FAILED = 'JSON Schema validation failed';
 
 function liveApiDir(doc = makeApiDoc()) {
   const dir = liveDir();
-  if (doc !== null) writeFileSync(join(dir, 'api-balances-snapshot.json'), typeof doc === 'string' ? doc : JSON.stringify(doc));
+  if (doc !== null) writePrivateFile(join(dir, 'api-balances-snapshot.json'), typeof doc === 'string' ? doc : JSON.stringify(doc));
   return dir;
 }
 const readApi = dir => new TelemetryReader({ directory: dir, clock: AS_OF }).read();
-const putApi = (dir, doc) => writeFileSync(join(dir, 'api-balances-snapshot.json'), typeof doc === 'string' ? doc : JSON.stringify(doc));
+const putApi = (dir, doc) => writePrivateFile(join(dir, 'api-balances-snapshot.json'), typeof doc === 'string' ? doc : JSON.stringify(doc));
 
 test('A1-API: reader, derivation, deduplication, monetary arithmetic and security of the producer file', () => {
   const dir = liveDir();
@@ -792,12 +831,12 @@ test('MSIX package overlay: zero-filled copy served to a packaged client is foun
   assert.equal(fixtureDiag.package_overlay.status, 'not_applicable');
   if (process.platform !== 'win32') return;
   const root = tempDir('localappdata-');
+  setPrivateDir(root);
   const tel = join(root, 'DesktopWidgets', 'telemetry');
   mkdirSync(tel, { recursive: true });
-  const sid = getCurrentUserSid();
-  execFileSync('icacls.exe', [root, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F']);
-  writeFileSync(join(tel, 'hardware-snapshot.json'), JSON.stringify(liveDoc('normal', 'hardware-snapshot.json')));
-  writeFileSync(join(tel, 'quotas-snapshot.json'), JSON.stringify(liveDoc('normal', 'quotas-snapshot.json')));
+  setPrivateDir(tel);
+  writePrivateFile(join(tel, 'hardware-snapshot.json'), JSON.stringify(liveDoc('normal', 'hardware-snapshot.json')));
+  writePrivateFile(join(tel, 'quotas-snapshot.json'), JSON.stringify(liveDoc('normal', 'quotas-snapshot.json')));
   const env = { ...process.env, LOCALAPPDATA: root };
   // no Packages directory, then an unrelated package: none found
   assert.deepEqual(scanPackageOverlays({ localAppData: root, telemetryDir: tel, files: ['hardware-snapshot.json'] }), { status: 'none_found', scanned_packages: 0, packages_with_overlay: [], copies: [], truncated: false, check_failed: false });
@@ -808,11 +847,12 @@ test('MSIX package overlay: zero-filled copy served to a packaged client is foun
   // same file identity); a valid stale copy of quotas sits in the overlay while the real file is still read
   const overlay = join(root, 'Packages', 'OpenAI.Codex_2p2nqsd0c76g0', 'LocalCache', 'Local', 'DesktopWidgets', 'telemetry');
   mkdirSync(overlay, { recursive: true });
+  setPrivateDir(overlay);
   mkdirSync(join(root, 'Packages', 'Empty.Overlay_0000000000000', 'LocalCache', 'Local', 'DesktopWidgets'), { recursive: true });
-  writeFileSync(join(overlay, 'hardware-snapshot.json'), Buffer.alloc(4701));
+  writePrivateFile(join(overlay, 'hardware-snapshot.json'), Buffer.alloc(4701));
   rmSync(join(tel, 'hardware-snapshot.json'));
   linkSync(join(overlay, 'hardware-snapshot.json'), join(tel, 'hardware-snapshot.json'));
-  writeFileSync(join(overlay, 'quotas-snapshot.json'), JSON.stringify(liveDoc('normal', 'quotas-snapshot.json')));
+  writePrivateFile(join(overlay, 'quotas-snapshot.json'), JSON.stringify(liveDoc('normal', 'quotas-snapshot.json')));
   const { output, d } = diagnoseChecked(new TelemetryReader({ directory: tel, clock: AS_OF, env }));
   assert.deepEqual([output.hardware_state.read_status, d.sources.hardware_state.detail, d.sources.hardware_state.size_bytes], ['invalid_input', 'all_nul_bytes', 4701]);
   assert.equal(output.subscription_quotas.read_status, 'ok');

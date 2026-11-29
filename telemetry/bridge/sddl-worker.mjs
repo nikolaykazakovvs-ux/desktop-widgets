@@ -10,6 +10,8 @@ const data = new Uint8Array(workerData.sab, 16);
 const script = [
   "$ErrorActionPreference='Stop'",
   '$o=[Console]::Out',
+  '$u=[Security.Principal.WindowsIdentity]::GetCurrent().User',
+  '$uSid=$u.Value',
   'while(($l=[Console]::In.ReadLine()) -ne $null){',
   '  try{',
   "    if($l.StartsWith('COPY ')){",
@@ -30,6 +32,30 @@ const script = [
   '          $dstItem.SetAccessControl($og)',
   '        }catch{}',
   '      }',
+  "      $o.WriteLine('OK 1')",
+  "    }elseif($l.StartsWith('PRIVDIR ')){",
+  '      $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($l.Substring(8)))',
+  '      $item=Get-Item -LiteralPath $p -Force',
+  '      $sd=New-Object Security.AccessControl.DirectorySecurity',
+  '      $sd.SetSecurityDescriptorSddlForm("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;$uSid)",\'Access\')',
+  '      $item.SetAccessControl($sd)',
+  '      try{',
+  '        $og=New-Object Security.AccessControl.DirectorySecurity',
+  '        $og.SetOwner($u)',
+  '        $item.SetAccessControl($og)',
+  '      }catch{}',
+  "      $o.WriteLine('OK 1')",
+  "    }elseif($l.StartsWith('PRIVFILE ')){",
+  '      $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($l.Substring(9)))',
+  '      $item=Get-Item -LiteralPath $p -Force',
+  '      $sd=New-Object Security.AccessControl.FileSecurity',
+  '      $sd.SetSecurityDescriptorSddlForm("D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;$uSid)",\'Access\')',
+  '      $item.SetAccessControl($sd)',
+  '      try{',
+  '        $og=New-Object Security.AccessControl.FileSecurity',
+  '        $og.SetOwner($u)',
+  '        $item.SetAccessControl($og)',
+  '      }catch{}',
   "      $o.WriteLine('OK 1')",
   '    }else{',
   '      $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($l))',
@@ -86,6 +112,10 @@ parentPort.on('message', message => {
       const bSrc = Buffer.from(String(message.src), 'utf8').toString('base64');
       const bDst = Buffer.from(String(message.dst), 'utf8').toString('base64');
       target.stdin.write(`COPY ${bSrc} ${bDst}\n`);
+    } else if (message.op === 'privDir') {
+      target.stdin.write(`PRIVDIR ${Buffer.from(String(message.path), 'utf8').toString('base64')}\n`);
+    } else if (message.op === 'privFile') {
+      target.stdin.write(`PRIVFILE ${Buffer.from(String(message.path), 'utf8').toString('base64')}\n`);
     } else {
       target.stdin.write(`${Buffer.from(String(message.path), 'utf8').toString('base64')}\n`);
     }

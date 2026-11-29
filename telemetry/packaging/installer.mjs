@@ -13,7 +13,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { querySddlSync, copyFileAclSync, closeSddlHelper } from '../bridge/sddl-helper.mjs';
+import { querySddlSync, copyFileAclSync, setPrivateAclSync, closeSddlHelper } from '../bridge/sddl-helper.mjs';
 import { getCurrentUserSid, standardDesktopWidgetsRoot } from '../bridge/reader.mjs';
 
 export { standardDesktopWidgetsRoot };
@@ -162,19 +162,19 @@ export function computeVersionIdFromFiles(files, packageVersion) {
 }
 
 export function computeSourceVersionPlan(sourceTelemetryDir) {
+  const base = resolve(sourceTelemetryDir);
   const files = [];
-  for (const sub of ['bridge', 'schema']) {
-    const subDir = join(sourceTelemetryDir, sub);
-    for (const rel of getManifestFiles(subDir)) {
-      const relPath = `${sub}/${rel}`;
-      if (ID_FILE_FILTER(relPath)) {
-        files.push({ path: relPath, sha256: getSha256(join(subDir, ...rel.split('/'))) });
-      }
+  for (const sub of ['bridge', 'schema', 'fixtures']) {
+    const subDir = join(base, sub);
+    if (!existsSync(subDir)) continue;
+    for (const relPath of collectFilesRecursive(subDir, base)) {
+      files.push({ path: relPath, sha256: getSha256(join(base, ...relPath.split('/'))) });
     }
   }
   files.sort((a, b) => wordSort(a.path, b.path));
-  const pkg = JSON.parse(readFileSync(join(sourceTelemetryDir, 'bridge', 'package.json'), 'utf8'));
-  return { id: computeVersionIdFromFiles(files, pkg.version), version: pkg.version, idFiles: files };
+  const idFiles = files.filter(f => ID_FILE_FILTER(f.path));
+  const pkg = JSON.parse(readFileSync(join(base, 'bridge', 'package.json'), 'utf8'));
+  return { id: computeVersionIdFromFiles(idFiles, pkg.version), version: pkg.version, idFiles, files };
 }
 
 export function testManifest(versionDir) {
@@ -219,10 +219,28 @@ const SDDL_SID_MAP = {
   NS: 'S-1-5-20',
 };
 
-function expandSidAlias(token) {
+const SDDL_DOMAIN_RID_MAP = {
+  LA: '500',
+  LG: '501',
+  DA: '512',
+  DU: '513',
+  DG: '514',
+  CA: '517',
+  SA: '518',
+  EA: '519',
+  PA: '520',
+};
+
+function expandSidAlias(token, userSid = null) {
   if (!token) return '';
   const upper = token.toUpperCase();
-  return SDDL_SID_MAP[upper] ?? upper;
+  if (SDDL_SID_MAP[upper]) return SDDL_SID_MAP[upper];
+  const rid = SDDL_DOMAIN_RID_MAP[upper];
+  if (rid && userSid) {
+    const m = String(userSid).toUpperCase().match(/^(S-1-5-21(?:-\d+)+)-\d+$/);
+    if (m) return `${m[1]}-${rid}`;
+  }
+  return upper;
 }
 
 function parseSddlSections(sddl) {
@@ -243,12 +261,14 @@ function parseSddlSections(sddl) {
 
 export function setPrivateDirectorySecurity(dir, { platform = process.platform } = {}) {
   if (platform === 'win32') {
-    const sid = getCurrentUserSid();
-    if (!sid) throw new Error('Cannot resolve current Windows user SID for private directory ACL.');
-    execFileSync('icacls.exe', [
-      dir, '/inheritance:r', '/grant:r',
-      `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F'
-    ], { stdio: 'ignore', windowsHide: true });
+    if (!setPrivateAclSync(dir, { isDir: true })) {
+      const sid = getCurrentUserSid();
+      if (!sid) throw new Error('Cannot resolve current Windows user SID for private directory ACL.');
+      execFileSync('icacls.exe', [
+        dir, '/inheritance:r', '/grant:r',
+        `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F'
+      ], { stdio: 'ignore', windowsHide: true });
+    }
     return;
   }
   chmodSync(dir, 0o700);
@@ -262,7 +282,7 @@ export function testPrivateDirectory(dir, { platform = process.platform, getuid 
     if (!sddl) return { ok: false, problems: ['security_query_failed'] };
     const sections = parseSddlSections(sddl);
     const problems = [];
-    const owner = expandSidAlias(sections.O);
+    const owner = expandSidAlias(sections.O, userSid);
     if (!owner || !trusted.has(owner)) problems.push(`owner ${owner || 'missing'}`);
     const dacl = sections.D ?? '';
     if (!sections.D || /NO_ACCESS_CONTROL/i.test(dacl)) {
@@ -274,7 +294,7 @@ export function testPrivateDirectory(dir, { platform = process.platform, getuid 
       while ((match = aceRegex.exec(dacl)) !== null) {
         const parts = match[1].split(';');
         const type = parts[0]?.toUpperCase();
-        const trustee = expandSidAlias(parts[5]);
+        const trustee = expandSidAlias(parts[5], userSid);
         if (type === 'A' || type === 'OA' || type === 'XA' || type === 'ZA') {
           if (!trusted.has(trustee) && !seenAllow.has(trustee)) {
             seenAllow.add(trustee);
@@ -1220,7 +1240,7 @@ export function editTomlMcpServer({ bytes, name, desired, launcher, remove = fal
   return { status: 'registered', bytes: joinBom(split.bom, Buffer.from(out, 'utf8')), changed: true };
 }
 
-export function newConfigBackup(filePath) {
+export function newConfigBackup(filePath, { platform = process.platform, copyFileAclSyncFn = copyFileAclSync } = {}) {
   const targetPath = resolveWriteTargetPath(filePath);
   let existingStat = null;
   try { existingStat = lstatSync(targetPath); } catch {}
@@ -1230,8 +1250,15 @@ export function newConfigBackup(filePath) {
     const dest = n === 1 ? `${filePath}.bak-widgets-bridge-${stamp}` : `${filePath}.bak-widgets-bridge-${stamp}-${n}`;
     try {
       copyFileSync(targetPath, dest, fsConstants.COPYFILE_EXCL);
-      if (process.platform === 'win32') {
-        copyFileAclSync(targetPath, dest);
+    } catch (err) {
+      if (err.code === 'EEXIST' || existsSync(dest)) continue;
+      throw err;
+    }
+    try {
+      if (platform === 'win32') {
+        if (!copyFileAclSyncFn(targetPath, dest)) {
+          throw new Error(`Failed to preserve security descriptor on backup file: ${dest}`);
+        }
       }
       if (existingStat) {
         if (existingStat.uid !== undefined && existingStat.gid !== undefined) {
@@ -1243,7 +1270,8 @@ export function newConfigBackup(filePath) {
       }
       return dest;
     } catch (err) {
-      if (err.code !== 'EEXIST' && !existsSync(dest)) throw err;
+      try { rmSync(dest, { force: true }); } catch {}
+      throw err;
     }
   }
   throw new Error('Cannot choose a free backup file name.');
@@ -1346,6 +1374,7 @@ export function invokeClientAdapter({
   writeBytesFn = writeAtomicBytes,
   editJsonFn = editJsonMcpServers,
   editTomlFn = editTomlMcpServer,
+  copyFileAclSyncFn = copyFileAclSync,
 }) {
   const rep = {
     client: adapter.id,
@@ -1386,14 +1415,20 @@ export function invokeClientAdapter({
 
       let newBackup = null;
       if (existed && !backedUp.has(adapter.path)) {
-        newBackup = newConfigBackup(adapter.path);
+        newBackup = newConfigBackup(adapter.path, { platform, copyFileAclSyncFn });
       }
       const guard = () => {
         const nowExisted = isFile(adapter.path);
         const now = nowExisted ? readFileSync(adapter.path) : Buffer.alloc(0);
         return nowExisted === existed && Buffer.compare(now, orig) === 0;
       };
-      const wrote = writeBytesFn(adapter.path, res.bytes, { guard });
+      let wrote = false;
+      try {
+        wrote = writeBytesFn(adapter.path, res.bytes, { guard });
+      } catch (writeErr) {
+        if (newBackup) { try { rmSync(newBackup, { force: true }); } catch {} }
+        throw writeErr;
+      }
       if (!wrote) {
         if (newBackup) { try { rmSync(newBackup, { force: true }); } catch {} }
         if (attempt < 2) { sleepSync(150); continue; }
@@ -1638,9 +1673,9 @@ export function installBridge({
 
   let exitCode = 0;
   if (dryRun) {
-    let { id, version, idFiles } = computeSourceVersionPlan(tel);
+    let { id, version, files } = computeSourceVersionPlan(tel);
     if (!existsSync(join(root, 'versions', id))) {
-      const sameId = findExistingVersionWithSameFiles(root, version, idFiles, ID_FILE_FILTER);
+      const sameId = findExistingVersionWithSameFiles(root, version, files);
       if (sameId) id = sameId;
     }
     const dest = join(root, 'versions', id);
