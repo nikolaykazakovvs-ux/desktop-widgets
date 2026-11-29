@@ -9,6 +9,7 @@ using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
+using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Threading;
 
 namespace DesktopWidgets.Limits.App
@@ -30,6 +31,10 @@ namespace DesktopWidgets.Limits.App
         {
             this.logo = logo;
             Padding = new Thickness(5, 2);
+            Styles.Add(new StyleInclude(new Uri("avares://LimitsXplat/"))
+            {
+                Source = new Uri("avares://LimitsXplat/ProviderTabStyles.axaml")
+            });
             AutomationProperties.SetName(tabs, "Провайдеры");
             viewport = new ScrollViewer
             {
@@ -64,10 +69,9 @@ namespace DesktopWidgets.Limits.App
                     {
                         tab = new TabStripItem
                         {
-                            Tag = id, Content = logo(id), Width = 46, Height = 33, MinHeight = 0,
-                            Padding = new Thickness(4, 2), HorizontalContentAlignment = HorizontalAlignment.Center,
-                            VerticalContentAlignment = VerticalAlignment.Center, CornerRadius = new CornerRadius(5)
+                            Tag = id, Content = logo(id), Width = 46, Height = 42, MinHeight = 0
                         };
+                        tab.Classes.Add("provider");
                         AutomationProperties.SetAutomationId(tab, "Limits.Tab." + id);
                         // Choosing the already visible fallback is also an explicit choice.
                         tab.Tapped += (_, _) => Chosen?.Invoke(id);
