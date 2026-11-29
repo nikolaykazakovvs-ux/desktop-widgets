@@ -14,7 +14,7 @@ namespace DesktopWidgets.Limits.App
 {
     static partial class SelfTest
     {
-        static async Task<IDictionary<string, object>> ReadTaskbarButtons()
+        static async Task<(bool Visible, IList<object> Buttons)> ReadTaskbarButtons()
         {
             string script = Environment.GetEnvironmentVariable("LIMITS_SELFTEST_TRAY_TARGET_PROBE");
             if (!File.Exists(script)) throw new FileNotFoundException("Missing taskbar UI Automation probe.", script);
@@ -27,16 +27,21 @@ namespace DesktopWidgets.Limits.App
             using var process = Process.Start(start);
             var output = process.StandardOutput.ReadToEndAsync();
             var error = process.StandardError.ReadToEndAsync();
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            var limit = TimeSpan.FromSeconds(6);
+            using var timeout = new CancellationTokenSource(limit);
             try { await process.WaitForExitAsync(timeout.Token); }
             catch (OperationCanceledException)
             {
                 if (!process.HasExited) process.Kill(entireProcessTree: true);
                 await process.WaitForExitAsync();
-                throw new TimeoutException("Taskbar UI Automation probe timed out.");
+                throw new TimeoutException($"Taskbar UI Automation probe timed out after {limit.TotalSeconds} s.");
             }
             if (process.ExitCode != 0) throw new IOException("Taskbar UI Automation failed: " + await error);
-            return Json.Obj(Json.Parse(await output));
+            var snapshot = Json.Parse(await output);
+            if (Json.Get(snapshot, "taskbar_visible") is not bool visible ||
+                Json.Arr(Json.Get(snapshot, "buttons")) is not { } buttons)
+                throw new InvalidDataException("Invalid taskbar UI Automation snapshot.");
+            return (visible, buttons);
         }
 
         internal static bool HasVisibleTrayButton(IList<object> buttons, string tooltip, Rectangle shell)
@@ -49,14 +54,23 @@ namespace DesktopWidgets.Limits.App
         }
 
         // Explorer can publish the icon rectangle before promotion is reflected in the taskbar.
-        static async Task<Rectangle> WaitForVisibleTrayIcon(App app, Dictionary<string, object> target)
+        static async Task<(Rectangle Icon, string ProbeError)> WaitForVisibleTrayIcon(App app, Dictionary<string, object> target)
         {
             var watch = Stopwatch.StartNew();
             do
             {
-                var snapshot = await ReadTaskbarButtons();
-                var buttons = Json.Arr(snapshot["buttons"]);
-                bool visible = (bool)snapshot["taskbar_visible"];
+                bool visible;
+                IList<object> buttons;
+                try { (visible, buttons) = await ReadTaskbarButtons(); }
+                catch (Exception ex) when (ex is TimeoutException or IOException or InvalidDataException or
+                    System.ComponentModel.Win32Exception or System.Text.Json.JsonException or FormatException)
+                {
+                    target["taskbar_visible"] = null;
+                    target["buttons"] = Array.Empty<object>();
+                    target["shell_rect"] = null;
+                    target["identified"] = false;
+                    return (Rectangle.Empty, $"Could not identify tray icon via UI Automation: {ex.Message}");
+                }
                 bool hasRect = app.WindowsHover.TryShellRectangle(out var shell);
                 int[] rect = hasRect ? new[] { shell.X, shell.Y, shell.Width, shell.Height } : null;
                 bool identified = visible && hasRect && HasVisibleTrayButton(buttons, app.Tray.ToolTipText, shell);
@@ -64,10 +78,10 @@ namespace DesktopWidgets.Limits.App
                 target["buttons"] = buttons;
                 target["shell_rect"] = rect;
                 target["identified"] = identified;
-                if (identified) return shell;
+                if (identified) return (shell, null);
                 await Task.Delay(400);
             } while (watch.Elapsed < TimeSpan.FromSeconds(20));
-            return Rectangle.Empty;
+            return (Rectangle.Empty, null);
         }
 
         [StructLayout(LayoutKind.Sequential)]

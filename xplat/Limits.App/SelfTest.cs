@@ -57,7 +57,9 @@ namespace DesktopWidgets.Limits.App
             }
             else
             {
-                icon = await WaitForVisibleTrayIcon(app, target);
+                var probe = await WaitForVisibleTrayIcon(app, target);
+                if (probe.ProbeError != null) return ("skipped", probe.ProbeError);
+                icon = probe.Icon;
             }
             System.Drawing.Point original = default;
             if (physical)

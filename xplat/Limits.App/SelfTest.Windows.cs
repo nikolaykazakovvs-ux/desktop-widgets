@@ -67,7 +67,8 @@ namespace DesktopWidgets.Limits.App
                     PostMessage(owner, 0x001f, 0, 0); // WM_CANCELMODE releases a failed probe
                     return false;
                 }
-                color = MenuBackground(thread);
+                // The modal loop can start before the popup has painted its first frame.
+                await WaitFor(() => (color = MenuBackground(thread)) >= 0, 1500);
                 bool dismissed = !IsWindowVisible(preview);
                 PostMessage(owner, 0x0100, 0x1b, 0); // WM_KEYDOWN/VK_ESCAPE, scoped to this menu
                 if (await WaitFor(() => !InMenu(), 1500)) return dismissed;
@@ -328,7 +329,7 @@ namespace DesktopWidgets.Limits.App
 
             string probe = Directory.CreateDirectory(Path.Combine(options.SelfTestDir, "instance-" + Guid.NewGuid().ToString("N"))).FullName;
             int refused = await LaunchProbe(options, app.Controller.Paths.ConfigDirectory, app.Controller.Paths.TelemetryDirectory, probe, probe);
-            check("second_instance_import_refused", refused != 0 && !card.IsVisible &&
+            check("second_instance_import_refused", refused == 2 && !card.IsVisible &&
                 File.ReadAllText(Path.Combine(app.Controller.Paths.ConfigDirectory, "widget.log")).Contains("Импорт настроек отменён"), refused);
             int second = await LaunchProbe(options, app.Controller.Paths.ConfigDirectory, app.Controller.Paths.TelemetryDirectory, probe);
             check("second_instance_shows", second == 0 && await WaitFor(() => card.IsVisible, 3000) &&
