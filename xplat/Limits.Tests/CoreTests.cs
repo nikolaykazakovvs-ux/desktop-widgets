@@ -209,6 +209,15 @@ namespace DesktopWidgets.Limits.Tests
 
     public class PlacementTests
     {
+        [Fact]
+        public void FeedHeightUsesTheWorkAreaAndScaleOfTheSavedMonitor()
+        {
+            Rect[] work = [new(0, 0, 1920, 960), new(-1600, 0, 1600, 1080)];
+            double[] scales = [1, 1.5];
+            Assert.Equal((1, 696d), Placement.CardMonitor(new Rect(-1000, 40, 400, 600), work, 0, scales));
+            Assert.Equal((0, 936d), Placement.CardMonitor(new Rect(5000, 40, 400, 600), work, 0, scales));
+        }
+
         [Theory]
         [InlineData(true, 1, 3)]
         [InlineData(true, 1.25, 4)]

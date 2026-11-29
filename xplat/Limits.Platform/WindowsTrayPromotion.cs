@@ -11,6 +11,10 @@ namespace DesktopWidgets.Limits.Platform
     {
         // Explorer registers the icon asynchronously. Mark the matching entry once, so a
         // later user decision to move it into overflow survives restarts and profile changes.
+        internal static bool MatchesExecutable(string registered, string exe) =>
+            !string.IsNullOrEmpty(exe) && string.Equals(Path.GetFileName(exe), "LimitsXplat.exe", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(registered, exe, StringComparison.OrdinalIgnoreCase);
+
         public static bool TryPromote()
         {
             string exe = Environment.ProcessPath;
@@ -22,11 +26,11 @@ namespace DesktopWidgets.Limits.Platform
                 foreach (string name in root.GetSubKeyNames())
                 {
                     using var entry = root.OpenSubKey(name);
-                    if (!string.Equals(entry?.GetValue("ExecutablePath") as string, exe, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!MatchesExecutable(entry?.GetValue("ExecutablePath") as string, exe)) continue;
                     const string marker = "LimitsXplatPromotionApplied";
                     if (entry.GetValue(marker) is 1) return true;
                     using var own = root.OpenSubKey(name, writable: true);
-                    if (!string.Equals(own?.GetValue("ExecutablePath") as string, exe, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!MatchesExecutable(own?.GetValue("ExecutablePath") as string, exe)) continue;
                     own.SetValue("IsPromoted", 1, RegistryValueKind.DWord);
                     own.SetValue(marker, 1, RegistryValueKind.DWord);
                     return true;

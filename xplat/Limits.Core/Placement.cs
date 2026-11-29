@@ -25,6 +25,15 @@ namespace DesktopWidgets.Limits.Core
         // AppKit's desktop units are points on Retina too. Explorer sends physical pixels.
         public static double TrayScale(bool windows, double screenScaling) => windows ? screenScaling : 1;
 
+        public static double CardHeightLimit(int workHeight, double scale) => Math.Max(1, workHeight / scale - 24);
+
+        public static (int Index, double MaxHeight) CardMonitor(Rect? position, IReadOnlyList<Rect> areas,
+            int primary, IReadOnlyList<double> scales)
+        {
+            int index = position.HasValue ? AreaIndex(position.Value, areas, primary) : primary;
+            return (index, CardHeightLimit(areas[index].H, scales[index]));
+        }
+
         public static Rect Preview(Rect work, Rect icon, double dipWidth, double dipHeight, double scale)
         {
             int cx = icon.X + icon.W / 2, cy = icon.Y + icon.H / 2;

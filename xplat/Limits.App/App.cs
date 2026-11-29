@@ -23,6 +23,8 @@ namespace DesktopWidgets.Limits.App
         WindowsShortcut usingShortcut;
         SettingsWindow settings;
         string shortcutError;
+        internal nint ShortcutHandle => usingShortcut?.Handle ?? 0;
+        internal string ShortcutError => shortcutError;
         long? deactivatedAt;
         internal bool StartupActivated { get; private set; }
         DateTime? lastAttempt;
@@ -83,7 +85,7 @@ namespace DesktopWidgets.Limits.App
                 void OnActivation(object sender, EventArgs args) => StartupActivated = true;
                 Card.Activated += OnActivation;
                 Card.ShowPlaced();
-                Card.Activated -= OnActivation;
+                Dispatcher.UIThread.Post(() => Card.Activated -= OnActivation, DispatcherPriority.ApplicationIdle);
                 StartupActivated |= Card.IsActive;
             }
             if (OperatingSystem.IsWindows()) Program.Instance.Listen(() => Dispatcher.UIThread.Post(ShowCard));

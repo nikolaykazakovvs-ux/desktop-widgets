@@ -48,24 +48,57 @@ namespace DesktopWidgets.Limits.App
         [STAThread]
         public static int Main(string[] args)
         {
+            AppPaths paths;
             try
             {
                 Options = Options.Parse(args);
-                var paths = new AppPaths(Options.TelemetryDir, Options.ConfigDir);
+                paths = new AppPaths(Options.TelemetryDir, Options.ConfigDir);
+            }
+            catch (Exception ex) when (ex is ArgumentException or FormatException or OverflowException)
+            {
+                Console.Error.WriteLine(ex.Message);
+                return 2;
+            }
+
+            try
+            {
                 if (OperatingSystem.IsWindows())
                 {
-                    Instance = new WindowsInstance(paths.ConfigDirectory);
-                    if (!Instance.IsPrimary) return 0;
+                    Instance = new WindowsInstance(paths.ConfigDirectory, requestShow: Options.ImportWpfDirectory == null);
+                    if (!Instance.IsPrimary)
+                    {
+                        if (Options.ImportWpfDirectory == null) return 0;
+                        const string message = "Импорт настроек отменён. Завершите работающий виджет с этим профилем и повторите импорт.";
+                        new FileLog(paths.ConfigDirectory).Write(message);
+                        Console.Error.WriteLine(message);
+                        return 2;
+                    }
                 }
                 if (Options.ImportWpfDirectory != null)
                 {
-                    LegacyPreferences.Import(Options.ImportWpfDirectory, paths.ConfigDirectory);
+                    try { LegacyPreferences.Import(Options.ImportWpfDirectory, paths.ConfigDirectory); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        Console.Error.WriteLine(ex.Message);
+                        return 2;
+                    }
                 }
-                BuildAvaloniaApp().StartWithClassicDesktopLifetime(Array.Empty<string>(), Avalonia.Controls.ShutdownMode.OnExplicitShutdown);
+
+                RunDesktop(new FileLog(paths.ConfigDirectory), () =>
+                    BuildAvaloniaApp().StartWithClassicDesktopLifetime(Array.Empty<string>(), Avalonia.Controls.ShutdownMode.OnExplicitShutdown));
                 return SelfTest.ExitCode;
             }
-            catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 2; }
             finally { if (OperatingSystem.IsWindows()) Instance?.Dispose(); }
+        }
+
+        internal static void RunDesktop(FileLog log, Action start)
+        {
+            try { start(); }
+            catch (Exception ex)
+            {
+                log.Write(ex.ToString());
+                throw; // Preserve runtime termination and the native crash reporter.
+            }
         }
 
         public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>()

@@ -14,6 +14,20 @@ namespace DesktopWidgets.Limits.Tests
 {
     sealed class NullLog : ILog { public readonly List<string> Lines = new List<string>(); public void Write(string line) { lock (Lines) Lines.Add(line); } }
 
+    public class TrayPromotionTests
+    {
+        [Fact]
+        public void SelectsOnlyTheInstalledExecutablesExactPath()
+        {
+            if (!OperatingSystem.IsWindows()) return;
+            const string own = @"D:\test build\LimitsXplat.exe";
+            Assert.True(WindowsTrayPromotion.MatchesExecutable(own.ToUpperInvariant(), own));
+            Assert.False(WindowsTrayPromotion.MatchesExecutable(@"D:\other\LimitsXplat.exe", own));
+            Assert.False(WindowsTrayPromotion.MatchesExecutable(null, own));
+            Assert.False(WindowsTrayPromotion.MatchesExecutable(@"D:\dotnet.exe", @"D:\dotnet.exe"));
+        }
+    }
+
     public class ProcessRunnerTests
     {
         static (string Exe, string[] Args) Shell(string script) => OperatingSystem.IsWindows()

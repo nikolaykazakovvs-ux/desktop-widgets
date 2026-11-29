@@ -13,14 +13,16 @@ namespace DesktopWidgets.Limits.Platform
         const uint TrayMouse = 0x0400 + 1024; // Avalonia.Win32 CustomWindowsMessage.WM_TRAYMOUSE
         readonly SubclassProc callback;
         readonly Action dismiss;
+        readonly Func<Rectangle?> rectangleOverride;
         readonly Action<nint> openMenu;
         nint owner;
         long lastDiscovery = -2000;
         Rectangle witnessed;
 
-        public WindowsTrayHover(Action dismiss, Action<nint> openMenu)
+        public WindowsTrayHover(Action dismiss, Action<nint> openMenu, Func<Rectangle?> rectangleOverride = null)
         {
             this.dismiss = dismiss;
+            this.rectangleOverride = rectangleOverride;
             this.openMenu = openMenu;
             callback = OnMessage;
             FindOwner();
@@ -100,8 +102,13 @@ namespace DesktopWidgets.Limits.Platform
             owner = 0;
         }
 
-        static bool TryRectangle(nint handle, out Rectangle rectangle)
+        bool TryRectangle(nint handle, out Rectangle rectangle)
         {
+            if (rectangleOverride?.Invoke() is { } fixture)
+            {
+                rectangle = fixture;
+                return !rectangle.IsEmpty;
+            }
             var id = new NotifyIconIdentifier { Size = (uint)Marshal.SizeOf<NotifyIconIdentifier>(), Window = handle, Id = IconId };
             if (Shell_NotifyIconGetRect(ref id, out var position) == 0 && position.Right > position.Left && position.Bottom > position.Top)
             {

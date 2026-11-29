@@ -17,7 +17,7 @@ namespace DesktopWidgets.Limits.Platform
         RegisteredWaitHandle listener;
         public bool IsPrimary { get; }
 
-        public WindowsInstance(string directory)
+        public WindowsInstance(string directory, bool requestShow = true)
         {
             string profile = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)).ToUpperInvariant();
             string name = @"Local\DesktopWidgets.LimitsXplat." + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(profile)));
@@ -25,7 +25,7 @@ namespace DesktopWidgets.Limits.Platform
             mutex = new Mutex(false, name);
             try { IsPrimary = mutex.WaitOne(0); }
             catch (AbandonedMutexException) { IsPrimary = true; }
-            if (!IsPrimary) show.Set();
+            if (!IsPrimary && requestShow) show.Set();
         }
 
         public void Listen(Action onShow) => listener = ThreadPool.RegisterWaitForSingleObject(show,

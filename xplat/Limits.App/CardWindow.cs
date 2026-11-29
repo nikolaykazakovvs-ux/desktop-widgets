@@ -109,9 +109,10 @@ namespace DesktopWidgets.Limits.App
                 if (!trackPosition || !IsVisible) return;
                 if (state.Left != e.Point.X || state.Top != e.Point.Y)
                     state.SavePosition(e.Point.X, e.Point.Y);
-                LimitHeight(Screens.ScreenFromWindow(this));
+                if (Screens.ScreenFromWindow(this) is { } screen)
+                    MaxHeight = Placement.CardHeightLimit(screen.WorkingArea.Height, MonitorScale(screen));
             };
-            if (OperatingSystem.IsWindows()) WindowsWindowRegion.Attach(this, InputBounds);
+            if (OperatingSystem.IsWindows()) WindowsWindowRegion.Attach(this);
             SetProviders(providers);
             ApplyAppearance(false);
         }
@@ -131,20 +132,6 @@ namespace DesktopWidgets.Limits.App
             return new CoreRect(Position.X, Position.Y, (int)Math.Ceiling(Bounds.Width * scale), (int)Math.Ceiling(Math.Max(Bounds.Height, 120) * scale));
         }
 
-        (Rect Body, Rect Scrollbar) InputBounds()
-        {
-            double scale = state.Scale;
-            bool scrolling = scroll.Extent.Height > scroll.Viewport.Height;
-            double bottom = scrolling ? 0 : 16 * scale;
-            var body = new Rect(SideInset * scale, 10 * scale, Math.Max(0, Bounds.Width - 2 * SideInset * scale),
-                Math.Max(0, Bounds.Height - 10 * scale - bottom));
-            if (scrolling && scroll.GetVisualDescendants().OfType<ScrollBar>().FirstOrDefault(b =>
-                b.IsEffectivelyVisible && b.Orientation == Orientation.Vertical) is { } bar &&
-                bar.TransformToVisual(this) is { } transform)
-                return (body, new Rect(bar.Bounds.Size).TransformToAABB(transform));
-            return (body, default);
-        }
-
         public void ShowPlaced()
         {
             trackPosition = false;
@@ -155,28 +142,23 @@ namespace DesktopWidgets.Limits.App
             if (state.Left != Position.X || state.Top != Position.Y) state.SavePosition(Position.X, Position.Y);
         }
 
-        void LimitHeight(Avalonia.Platform.Screen screen)
-        {
-            if (screen == null) return;
-            double scale = OperatingSystem.IsWindows() ? screen.Scaling : DesktopScaling;
-            MaxHeight = Math.Max(1, screen.WorkingArea.Height / scale - 24);
-        }
+        double MonitorScale(Avalonia.Platform.Screen screen) => OperatingSystem.IsWindows() ? screen.Scaling : DesktopScaling;
 
         public CoreRect Place()
         {
             if (IsTrayPreview) return PixelBounds();
             var (areas, primary) = WorkAreas();
             if (areas.Count == 0) return PixelBounds();
-            int monitor = primary;
+            CoreRect? probe = null;
             if (state.Left.HasValue && state.Top.HasValue)
             {
-                var probe = new CoreRect(state.Left.Value, state.Top.Value,
+                probe = new CoreRect(state.Left.Value, state.Top.Value,
                     Math.Max(1, (int)(Width * DesktopScaling)), Math.Max(1, (int)(Bounds.Height * DesktopScaling)));
-                monitor = Placement.AreaIndex(probe, areas, primary);
             }
-            var screen = Screens.All[monitor];
-            LimitHeight(screen);
-            double scale = OperatingSystem.IsWindows() ? screen?.Scaling ?? 1 : DesktopScaling;
+            var scales = Screens.All.Select(MonitorScale).ToArray();
+            var (monitor, height) = Placement.CardMonitor(probe, areas, primary, scales);
+            MaxHeight = height;
+            double scale = scales[monitor];
             Measure(new Size(Width, MaxHeight));
             var size = new CoreRect(0, 0, (int)Math.Ceiling(Width * scale), (int)Math.Ceiling(DesiredSize.Height * scale));
             CoreRect target = state.Left.HasValue && state.Top.HasValue

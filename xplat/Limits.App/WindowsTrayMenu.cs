@@ -10,6 +10,7 @@ namespace DesktopWidgets.Limits.App
         void OpenWindowsTrayMenu(nint owner)
         {
             if (trayMenuOpen) return;
+            bool shownAtOpen = CardShown;
             uint position = GetMessagePos();
             trayMenuOpen = true;
             DismissPreview(true);
@@ -44,9 +45,10 @@ namespace DesktopWidgets.Limits.App
             int command = 0;
             try
             {
-                root = Build(MenuEntries(true));
+                root = Build(MenuEntries(true, shownAtOpen));
                 if (shortcutError != null) AppendMenu(root, 1, 0, shortcutError);
                 SetForegroundWindow(owner);
+                using var theme = WindowsMenuTheme.Apply(ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark);
                 command = TrackPopupMenuEx(root, 0x102, (short)position, (short)(position >> 16), owner, 0); // return command, accept either button
                 PostMessage(owner, 0, 0, 0);
             }
@@ -57,7 +59,7 @@ namespace DesktopWidgets.Limits.App
                 trayMenuOpen = false;
                 DismissPreview(true);
             }
-            if (command > 0) Execute((WidgetCommand)(command - 1));
+            if (command > 0) ExecuteTrayCommand((WidgetCommand)(command - 1), shownAtOpen);
         }
 
         [DllImport("user32.dll", SetLastError = true)] static extern nint CreatePopupMenu();

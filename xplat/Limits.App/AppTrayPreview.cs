@@ -17,6 +17,7 @@ namespace DesktopWidgets.Limits.App
         internal WindowsTrayHover WindowsHover { get; private set; }
         // The isolated self-test can feed desktop coordinates without moving the user's mouse.
         internal CursorPoint? TestCursor { get; set; }
+        internal TrayRect? TestTrayRectangle { get; set; }
         StateStore previewState;
         CardWindow previewCard;
         WidgetHeader previewHeader;
@@ -46,7 +47,8 @@ namespace DesktopWidgets.Limits.App
             if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsWindows()) return;
             if (OperatingSystem.IsWindows())
             {
-                WindowsHover = new WindowsTrayHover(() => DismissPreview(true), OpenWindowsTrayMenu);
+                WindowsHover = new WindowsTrayHover(() => DismissPreview(true), OpenWindowsTrayMenu,
+                    Program.Options.SelfTestDir == null ? null : () => TestTrayRectangle);
                 StartTrayPromotion();
             }
             hoverTimer.Tick += CheckTrayHover;
