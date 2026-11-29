@@ -1,20 +1,20 @@
 # Виджеты рабочего стола
 
-[English](README.md) · [Страница проекта](https://nikolaykazakovvs-ux.github.io/desktop-widgets/) · [Руководство по «Лимитам»](xplat/README.md) · [Релиз v0.3.0](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.3.0)
+[English](README.md) · [Страница проекта](https://nikolaykazakovvs-ux.github.io/desktop-widgets/) · [Руководство по «Лимитам»](xplat/README.md) · [Релиз v0.3.1](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.3.1)
 
 **«Лимиты нейросетей»** показывают расход подписок, сбросы, кредиты и активность Codex в Windows и macOS. **«Системные ресурсы»** — отдельный виджет для Windows с показаниями компьютера и журналом сети. Интерфейс обоих приложений на русском языке.
 
 ## Скачать и запустить
 
-В «Лимиты» v0.3.0 уже входит .NET. Скачайте архив для своего компьютера и распакуйте его.
+В «Лимиты» v0.3.1 уже входит .NET. Скачайте архив для своего компьютера и распакуйте его.
 
 | Приложение | Загрузка | Как начать |
 | --- | --- | --- |
-| Лимиты v0.3.0 | [Windows x64](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.3.0/Limits-win-x64.zip) | Откройте `LimitsXplat.exe`. Если хотите перенести настройки WPF, сначала выполните команду переноса ниже. |
-| Лимиты v0.3.0 | [macOS · Apple Silicon](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.3.0/Limits-osx-arm64.zip) | Перенесите `Лимиты.app` в «Программы» и откройте через Finder. |
-| Лимиты v0.3.0 | [macOS · Intel](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.3.0/Limits-osx-x64.zip) | Перенесите `Лимиты.app` в «Программы» и откройте через Finder. |
+| Лимиты v0.3.1 | [Windows x64](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.3.1/Limits-win-x64.zip) | Откройте `LimitsXplat.exe`. Если хотите перенести настройки WPF, сначала выполните команду переноса ниже. |
+| Лимиты v0.3.1 | [macOS · Apple Silicon](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.3.1/Limits-osx-arm64.zip) | Перенесите `Лимиты.app` в «Программы» и откройте через Finder. |
+| Лимиты v0.3.1 | [macOS · Intel](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.3.1/Limits-osx-x64.zip) | Перенесите `Лимиты.app` в «Программы» и откройте через Finder. |
 
-У приложения для Mac подпись ad hoc без нотаризации Apple. Исполняемый файл для Windows без цифровой подписи. Архивы размещены на [странице релиза v0.3.0](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.3.0).
+У приложения для Mac подпись ad hoc без нотаризации Apple. Исполняемый файл для Windows без цифровой подписи. Архивы размещены на [странице релиза v0.3.1](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.3.1).
 
 Классические WPF-виджеты требуют Windows 10/11 x64 и .NET Framework 4.8.
 
@@ -76,15 +76,15 @@
 
 ## Лимиты нейросетей
 
-### Windows и macOS · v0.3.0
+### Windows и macOS · v0.3.1
 
 При первом запуске откройте **«Подписки…»** и включите нужные источники. В новой установке все они выключены. Для каждого сервиса нужен совместимый CLI или поддерживаемый локальный источник с вашим входом. Kimi использует профиль **Kimi Code CLI**. Если карточка предлагает «Войти в Kimi Code», нажмите кнопку и завершите вход.
 
 Переключатель в шапке открывает **вкладки** с одной карточкой или **ленту** из отдельных карточек. При наведении на значок в строке меню или трее появляется отдельное окно. Выбранная вкладка, положение и видимость основного виджета сохраняются. Codex показывает активность аккаунта за семь дней и количество доступных бесплатных сбросов, если их вернул провайдер. Просмотр количества сбросов ничего не расходует.
 
-![Вкладки в настоящем окне macOS, выбрана карточка Kimi с тестовыми данными](docs/images/limits-tabs-fixture.png)
+![Вкладки на Mac с выбранной карточкой GPT / Codex и тестовыми данными](docs/images/limits-tabs-fixture.png)
 
-**Перенос настроек WPF в Windows.** Перед первым запуском v0.3.0 выполните команду из распакованной папки. Укажите каталог действующего WPF-виджета.
+**Перенос настроек WPF в Windows.** Перед первым запуском v0.3.1 выполните команду из распакованной папки. Укажите каталог действующего WPF-виджета.
 
 ```powershell
 .\LimitsXplat.exe --import-wpf-settings "C:\Widgets\LimitsWidget"
@@ -113,7 +113,7 @@
 
 ## Данные и приватность
 
-«Лимиты» v0.3.0 берут данные карточек и `quotas-snapshot.json` из одного наблюдения. Снимок контракта 1.0.0 хранится у текущего пользователя. В Windows путь по умолчанию — `%LOCALAPPDATA%\DesktopWidgets\limits-xplat\telemetry\quotas-snapshot.json`, в macOS — `~/Library/Application Support/DesktopWidgets/limits-xplat/telemetry/quotas-snapshot.json`. Если время наблюдения неизвестно, квота в телеметрии имеет статус `unknown`. [Правила публикации снимка](xplat/README.md#снимок-квот).
+«Лимиты» v0.3.1 берут данные карточек и `quotas-snapshot.json` из одного наблюдения. Снимок контракта 1.0.0 хранится у текущего пользователя. В Windows путь по умолчанию — `%LOCALAPPDATA%\DesktopWidgets\limits-xplat\telemetry\quotas-snapshot.json`, в macOS — `~/Library/Application Support/DesktopWidgets/limits-xplat/telemetry/quotas-snapshot.json`. Если время наблюдения неизвестно, квота в телеметрии имеет статус `unknown`. [Правила публикации снимка](xplat/README.md#снимок-квот).
 
 Классические WPF-виджеты хранят настройки и журналы рядом с приложениями. Лимиты 1.1.0 также публикуют приватный снимок `%LOCALAPPDATA%\DesktopWidgets\telemetry\quotas-snapshot.json` (контракт 1.0.0, только текущий пользователь); исходники «Ресурсов» в `main` добавляют туда `hardware-snapshot.json`, в выпущенной версии 1.1.1 его пока нет. Ресурсы обращаются к выбранному узлу пинга и к локальному температурному помощнику; лимиты — к явно включённым источникам. Экспорт может содержать названия устройств, процессов, адаптеров, пути и историю активности; перед публикацией его нужно проверить и обезличить. Личные конфиги, аккаунты и журналы не входят в репозиторий или публичные архивы.
 
