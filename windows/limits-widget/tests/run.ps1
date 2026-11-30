@@ -45,3 +45,5 @@ if ($LASTEXITCODE -ne 0) { throw 'Test harness compilation failed' }
 
 & $exe $full $kimi $codex $claude
 if ($LASTEXITCODE -ne 0) { throw "Limits tests failed (exit $LASTEXITCODE)" }
+
+& (Join-Path $PSScriptRoot 'Test-UpdaterReparsePoints.ps1') -OutDir $full
