@@ -51,7 +51,9 @@ def release(directory, tag):
     for rid in RIDS:
         name = f"Limits-{rid}.zip"
         archive = directory / name
-        with zipfile.ZipFile(archive) as package:
+        # macOS ditto stores entry names in UTF-8 without setting the UTF-8 flag; without the explicit
+        # encoding Python reads "Лимиты.app" as cp437 and no entry matches the inventory.
+        with zipfile.ZipFile(archive, metadata_encoding="utf-8") as package:
             index = json.loads(package.read("app-files.json"))
             if (index["product"], index["version"], index["rid"]) != ("limits-xplat", number, rid):
                 raise ValueError(f"Archive identity differs from the release: {name}")
@@ -59,10 +61,9 @@ def release(directory, tag):
             executable = "LimitsXplat.exe" if rid == "win-x64" else "Contents/MacOS/LimitsXplat"
             if executable not in index["files"]:
                 raise ValueError(f"No executable in {name}")
-            # ditto on macOS stores names decomposed (NFD), so "й" in "Лимиты.app" differs byte-wise
-            # from the NFC literal; compare normalized names and open entries by their stored names.
-            # Directory entries are skipped by the trailing slash and by the Unix directory mode, which
-            # some archivers store without the slash.
+            # Names are compared in NFC, because macOS may store them decomposed, and entries are opened by
+            # their stored names. Directory entries are skipped by the trailing slash and by the Unix
+            # directory mode, which some archivers store without the slash.
             entries = {unicodedata.normalize("NFC", p.filename): p for p in package.infolist()
                        if not p.is_dir() and (p.external_attr >> 16) & 0o170000 != 0o040000}
             expected = {"app-files.json", *(unicodedata.normalize("NFC", prefix + key) for key in index["files"])}

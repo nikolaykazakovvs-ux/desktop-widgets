@@ -28,6 +28,18 @@ public class RuntimeRecoveryTests
         public void Remove(string path) => Values.Remove(path);
     }
 
+    // A child process that has just been stopped can keep its working directory open for a moment,
+    // so removing the temporary directory is retried instead of failing the test.
+    static void DeleteTree(DirectoryInfo directory)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { directory.Delete(true); return; }
+            catch (IOException) when (attempt < 30) { Thread.Sleep(100); }
+            catch (UnauthorizedAccessException) when (attempt < 30) { Thread.Sleep(100); }
+        }
+    }
+
     [Fact]
     public void ToggleEnablesExplorerDisabledRegistrationAndThenRemovesRunEntry()
     {
@@ -73,7 +85,7 @@ public class RuntimeRecoveryTests
             PrivateFile.CleanTemps(dir.FullName, "state.json", TimeSpan.FromDays(1));
             Assert.False(File.Exists(foreign));
         }
-        finally { dir.Delete(true); }
+        finally { DeleteTree(dir); }
     }
 
     [Fact]
@@ -92,7 +104,7 @@ public class RuntimeRecoveryTests
             Assert.NotNull(new FileInfo(link).LinkTarget);
             Assert.Equal("keep", File.ReadAllText(target));
         }
-        finally { dir.Delete(true); }
+        finally { DeleteTree(dir); }
     }
 
     [Fact]
@@ -109,7 +121,7 @@ public class RuntimeRecoveryTests
             File.WriteAllText(result, "7");
             Assert.Equal(7, await waiting);
         }
-        finally { dir.Delete(true); }
+        finally { DeleteTree(dir); }
     }
 
     [Fact]
@@ -187,7 +199,7 @@ public class RuntimeRecoveryTests
             }
             finally { ProcessRunner.KillTree(leaf); }
         }
-        finally { dir.Delete(true); }
+        finally { DeleteTree(dir); }
     }
 
     [Fact]
@@ -258,7 +270,7 @@ public class RuntimeRecoveryTests
             Assert.False(timedOut);
             Assert.Null(session.StdErrHint());
         }
-        finally { dir.Delete(true); }
+        finally { DeleteTree(dir); }
     }
 
     [Fact]
@@ -312,6 +324,6 @@ public class RuntimeRecoveryTests
             }
             finally { ProcessRunner.KillTree(classic); }
         }
-        finally { root.Delete(true); }
+        finally { DeleteTree(root); }
     }
 }
