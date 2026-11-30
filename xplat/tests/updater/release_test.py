@@ -9,6 +9,25 @@ import shutil
 
 scripts = Path(__file__).resolve().parents[2] / "scripts"
 root, native = map(Path, sys.argv[1:])
+
+
+def like_ditto(path):
+    """Clear the UTF-8 name flag in every header: macOS ditto stores UTF-8 names without it."""
+    data = bytearray(path.read_bytes())
+    with zipfile.ZipFile(path) as archive:
+        entries, position = archive.infolist(), archive.start_dir
+    for entry in entries:
+        for offset, signature in ((position + 8, b"PK\x01\x02"), (entry.header_offset + 6, b"PK\x03\x04")):
+            header = offset - (8 if signature == b"PK\x01\x02" else 6)
+            assert data[header:header + 4] == signature
+            flags = int.from_bytes(data[offset:offset + 2], "little") & ~0x800
+            data[offset:offset + 2] = flags.to_bytes(2, "little")
+        lengths = (int.from_bytes(data[position + at:position + at + 2], "little") for at in (28, 30, 32))
+        position += 46 + sum(lengths)
+    path.write_bytes(data)
+
+
+
 root.mkdir(parents=True, exist_ok=False)
 number = subprocess.check_output([sys.executable, scripts / "release.py", "version"], text=True).strip()
 for rid in ("win-x64", "osx-arm64", "osx-x64"):
@@ -24,8 +43,11 @@ for rid in ("win-x64", "osx-arm64", "osx-x64"):
     subprocess.run([sys.executable, scripts / "release.py", "inventory", bundle, package / "app-files.json", rid], check=True)
     with zipfile.ZipFile(target, "w") as archive:
         for path in package.rglob("*"):
-            if path.is_file():
+            # A real macOS archive also lists its directories.
+            if path.is_file() or rid != "win-x64":
                 archive.write(path, path.relative_to(package))
+    if rid != "win-x64":
+        like_ditto(target)
 cmd = [sys.executable, scripts / "release.py", "release", root]
 wrong = subprocess.run([*cmd, "v999.999.999"], capture_output=True, text=True)
 assert wrong.returncode != 0 and "differs from stable project version" in wrong.stderr
