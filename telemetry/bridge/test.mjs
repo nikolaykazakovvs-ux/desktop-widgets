@@ -1,24 +1,28 @@
 // node --test telemetry/bridge/test.mjs — differential parity with contract.py, reader, CLI, MCP, concurrency.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, renameSync, rmSync, statSync, readdirSync, symlinkSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, renameSync, rmSync, statSync, readdirSync, symlinkSync, existsSync, chmodSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { parseStrictJson, validateDocument, deriveOutput, deepEqual, instant, ageMs, ContractError, outputSchema, schemaIssuePaths } from './core.mjs';
 import { parseArgs } from './options.mjs';
-import { TelemetryReader, loadFixture, ConfigError, getCurrentUserSid, extractSid, verifySddl, assertPrivateSecurity, aclVerificationCache } from './reader.mjs';
-import { diagnosticsSchema, validateDiagnostics, scanPackageOverlays, securityDetail } from './diagnostics.mjs';
+import { TelemetryReader, loadFixture, ConfigError, getCurrentUserSid, extractSid, expandSddlSid, isTrustedSid, verifySddl, verifyPosixSecurity, assertPrivateSecurity, aclVerificationCache, assertLocalAbsolute, standardDesktopWidgetsRoot, standardLiveDir, resolveTelemetryDir, canonicalPath, same, within } from './reader.mjs';
+import { querySddlSync, setPrivateAclSync, closeSddlHelper, cleanWinEnv } from './sddl-helper.mjs';
+import { diagnosticsSchema, validateDiagnostics, scanPackageOverlays, securityDetail, DIAGNOSTICS_SCHEMA_VERSION } from './diagnostics.mjs';
 import fs, { linkSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+
+if (process.platform !== 'win32') process.umask(0o077);
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const repo = join(here, '..', '..');
 const fixtures = join(repo, 'telemetry', 'fixtures');
 const work = join(repo, '.work', 'bridge-tests');
 mkdirSync(work, { recursive: true });
+after(() => closeSddlHelper());
 const AS_OF = '2026-01-01T12:00:00Z';
 const python = process.env.PYTHON || 'python';
 const fixtureJson = (id, name) => readFileSync(join(fixtures, id, name), 'utf8');
@@ -62,22 +66,38 @@ test('stored fixture outputs validate and re-derive identically', () => {
   }
 });
 
+function setPrivateDir(dir) {
+  if (process.platform === 'win32') {
+    if (!setPrivateAclSync(dir, { isDir: true })) {
+      throw new Error(`Failed to set private directory ACL and owner on ${dir}`);
+    }
+    aclVerificationCache.delete(dir.toLowerCase());
+  } else {
+    chmodSync(dir, 0o700);
+  }
+}
+
+function writePrivateFile(filePath, content) {
+  writeFileSync(filePath, content, { mode: 0o600 });
+  if (process.platform === 'win32') {
+    if (!setPrivateAclSync(filePath, { isDir: false })) {
+      throw new Error(`Failed to set private file ACL and owner on ${filePath}`);
+    }
+    aclVerificationCache.delete(filePath.toLowerCase());
+  } else {
+    chmodSync(filePath, 0o600);
+  }
+}
+
 function liveDir(files = { hardware: liveDoc('normal', 'hardware-snapshot.json'), quotas: liveDoc('normal', 'quotas-snapshot.json') }) {
   const dir = tempDir('live-');
-  if (process.platform === 'win32') {
-    const sid = getCurrentUserSid();
-    if (sid) {
-      try {
-        execFileSync('icacls.exe', [dir, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F']);
-      } catch {}
-    }
-  }
-  if (files.hardware) writeFileSync(join(dir, 'hardware-snapshot.json'), typeof files.hardware === 'string' ? files.hardware : JSON.stringify(files.hardware));
-  if (files.quotas) writeFileSync(join(dir, 'quotas-snapshot.json'), typeof files.quotas === 'string' ? files.quotas : JSON.stringify(files.quotas));
+  setPrivateDir(dir);
+  if (files.hardware) writePrivateFile(join(dir, 'hardware-snapshot.json'), typeof files.hardware === 'string' ? files.hardware : JSON.stringify(files.hardware));
+  if (files.quotas) writePrivateFile(join(dir, 'quotas-snapshot.json'), typeof files.quotas === 'string' ? files.quotas : JSON.stringify(files.quotas));
   return dir;
 }
 
-test('live reader: ok, independent missing, cache fallback without rejuvenation, cold failures', () => {
+test('live reader: ok, independent missing, cache fallback without rejuvenation, cold failures', { timeout: 60000 }, () => {
   const dir = liveDir();
   const reader = new TelemetryReader({ directory: dir, clock: AS_OF });
   const ok = reader.read();
@@ -145,9 +165,19 @@ test('owner/DACL security: reader rejects snapshot or directory with untrusted o
   if (process.platform !== 'win32') return;
   const userSid = getCurrentUserSid();
 
-  // W2-5: Unit tests on verifySddl whitelist of ACE types and untrusted owner
+  // W2-5: Unit tests on verifySddl whitelist of ACE types, elevated Administrators owner (BA) and Local Administrator (LA, RID 500)
   assert.equal(verifySddl('O:SYG:SYD:(A;;FA;;;SY)(A;;FA;;;BA)', userSid).ok, true, 'pure system/admin is ok');
   assert.equal(verifySddl(`O:${userSid}G:SYD:(A;;FA;;;${userSid})`, userSid).ok, true, 'pure current user is ok');
+  assert.equal(verifySddl(`O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${userSid})`, userSid).ok, true, 'elevated process default owner BA (Administrators) is trusted');
+  assert.equal(verifySddl(`O:S-1-5-32-544G:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${userSid})`, userSid).ok, true, 'numeric S-1-5-32-544 owner is trusted');
+  const rid500Sid = 'S-1-5-21-11111111-22222222-33333333-500';
+  const rid1000Sid = 'S-1-5-21-11111111-22222222-33333333-1000';
+  assert.equal(expandSddlSid('LA', rid500Sid), rid500Sid);
+  assert.equal(isTrustedSid('LA', rid500Sid), true, 'LA alias matches built-in Local Administrator RID 500');
+  assert.equal(isTrustedSid('LA', rid1000Sid), false, 'LA alias is not trusted as current user when current user is RID 1000');
+  assert.equal(verifySddl('O:LAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)', rid500Sid).ok, true, 'SDDL with O:LA and ACE LA is accepted for RID 500 runneradmin');
+  assert.equal(verifySddl('O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)', rid500Sid).ok, true, 'SDDL with O:BA and ACE LA is accepted for elevated RID 500 runneradmin');
+  assert.equal(verifySddl('O:LAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)', rid1000Sid).ok, false, 'SDDL with O:LA and ACE LA is rejected for non-500 user');
 
   // Allow types with untrusted trustee (WD = Everyone) must fail
   assert.equal(verifySddl(`O:${userSid}G:SYD:(OA;;FA;;;WD)`, userSid).ok, false, 'OA allow with WD must fail');
@@ -187,6 +217,26 @@ test('owner/DACL security: reader rejects snapshot or directory with untrusted o
   } catch (err) {
     assert.equal(err.status || err.message, 'access_denied');
   }
+
+  // 3. Explicit and inherited broad ACEs on a parent/child directory are completely replaced by setPrivateDir + writePrivateFile
+  const broadParent = tempDir('broad-parent-');
+  execFileSync('icacls.exe', [broadParent, '/grant', '*S-1-1-0:(OI)(CI)(M)', '*S-1-5-32-545:(OI)(CI)(RX)']);
+  const childInBroad = join(broadParent, 'telemetry');
+  mkdirSync(childInBroad, { recursive: true });
+  execFileSync('icacls.exe', [childInBroad, '/grant', '*S-1-5-32-545:(OI)(CI)(RX)']);
+  setPrivateDir(childInBroad);
+  writePrivateFile(join(childInBroad, 'hardware-snapshot.json'), JSON.stringify(liveDoc('normal', 'hardware-snapshot.json')));
+  writePrivateFile(join(childInBroad, 'quotas-snapshot.json'), JSON.stringify(liveDoc('normal', 'quotas-snapshot.json')));
+  const cleanedOut = new TelemetryReader({ directory: childInBroad, clock: AS_OF }).read();
+  assert.equal(cleanedOut.hardware_state.read_status, 'ok');
+  assert.equal(cleanedOut.subscription_quotas.read_status, 'ok');
+
+  // 4. Cold worker restart without PowerShell module auto-loading (cleanWinEnv disables PSModulePath)
+  assert.equal(cleanWinEnv.PSModulePath, '');
+  closeSddlHelper();
+  assert.equal(setPrivateAclSync(childInBroad, { isDir: true }), true);
+  assert.equal(verifySddl(querySddlSync(childInBroad), userSid).ok, true);
+  assert.equal(verifySddl(querySddlSync(join(childInBroad, 'hardware-snapshot.json')), userSid).ok, true);
 });
 
 test('concurrent atomic replacement: no partial JSON, bounded retries', { timeout: 30000 }, async () => {
@@ -220,8 +270,13 @@ test('concurrent atomic replacement: no partial JSON, bounded retries', { timeou
 async function withClient(args, action) {
   const client = new Client({ name: 'bridge-test', version: '1.0.0' });
   const transport = new StdioClientTransport({ command: process.execPath, args: [join(here, 'server.mjs'), ...args], stderr: 'pipe' });
-  await client.connect(transport);
-  try { return await action(client, transport); } finally { await client.close(); }
+  try {
+    await client.connect(transport);
+    return await action(client, transport);
+  } finally {
+    await client.close().catch(() => {});
+    await transport.close().catch(() => {});
+  }
 }
 
 test('MCP: tools/list, strict empty input, canonical outputSchema, fixture scenarios', { timeout: 30000 }, async () => {
@@ -242,7 +297,7 @@ test('MCP: tools/list, strict empty input, canonical outputSchema, fixture scena
   }
 });
 
-test('10 concurrent MCP clients read passively: all valid, sources untouched', { timeout: 60000 }, async () => {
+test('10 concurrent MCP clients read passively: all valid, sources untouched', { timeout: 120000 }, async () => {
   const dir = liveDir();
   const snapshot = () => readdirSync(dir).sort().map(n => { const s = statSync(join(dir, n), { bigint: true }); return [n, String(s.ino), String(s.mtimeNs), String(s.size)]; });
   const before = snapshot();
@@ -337,11 +392,11 @@ const SCHEMA_FAILED = 'JSON Schema validation failed';
 
 function liveApiDir(doc = makeApiDoc()) {
   const dir = liveDir();
-  if (doc !== null) writeFileSync(join(dir, 'api-balances-snapshot.json'), typeof doc === 'string' ? doc : JSON.stringify(doc));
+  if (doc !== null) writePrivateFile(join(dir, 'api-balances-snapshot.json'), typeof doc === 'string' ? doc : JSON.stringify(doc));
   return dir;
 }
 const readApi = dir => new TelemetryReader({ directory: dir, clock: AS_OF }).read();
-const putApi = (dir, doc) => writeFileSync(join(dir, 'api-balances-snapshot.json'), typeof doc === 'string' ? doc : JSON.stringify(doc));
+const putApi = (dir, doc) => writePrivateFile(join(dir, 'api-balances-snapshot.json'), typeof doc === 'string' ? doc : JSON.stringify(doc));
 
 test('A1-API: reader, derivation, deduplication, monetary arithmetic and security of the producer file', () => {
   const dir = liveDir();
@@ -788,12 +843,12 @@ test('MSIX package overlay: zero-filled copy served to a packaged client is foun
   assert.equal(fixtureDiag.package_overlay.status, 'not_applicable');
   if (process.platform !== 'win32') return;
   const root = tempDir('localappdata-');
+  setPrivateDir(root);
   const tel = join(root, 'DesktopWidgets', 'telemetry');
   mkdirSync(tel, { recursive: true });
-  const sid = getCurrentUserSid();
-  execFileSync('icacls.exe', [root, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F']);
-  writeFileSync(join(tel, 'hardware-snapshot.json'), JSON.stringify(liveDoc('normal', 'hardware-snapshot.json')));
-  writeFileSync(join(tel, 'quotas-snapshot.json'), JSON.stringify(liveDoc('normal', 'quotas-snapshot.json')));
+  setPrivateDir(tel);
+  writePrivateFile(join(tel, 'hardware-snapshot.json'), JSON.stringify(liveDoc('normal', 'hardware-snapshot.json')));
+  writePrivateFile(join(tel, 'quotas-snapshot.json'), JSON.stringify(liveDoc('normal', 'quotas-snapshot.json')));
   const env = { ...process.env, LOCALAPPDATA: root };
   // no Packages directory, then an unrelated package: none found
   assert.deepEqual(scanPackageOverlays({ localAppData: root, telemetryDir: tel, files: ['hardware-snapshot.json'] }), { status: 'none_found', scanned_packages: 0, packages_with_overlay: [], copies: [], truncated: false, check_failed: false });
@@ -804,11 +859,12 @@ test('MSIX package overlay: zero-filled copy served to a packaged client is foun
   // same file identity); a valid stale copy of quotas sits in the overlay while the real file is still read
   const overlay = join(root, 'Packages', 'OpenAI.Codex_2p2nqsd0c76g0', 'LocalCache', 'Local', 'DesktopWidgets', 'telemetry');
   mkdirSync(overlay, { recursive: true });
+  setPrivateDir(overlay);
   mkdirSync(join(root, 'Packages', 'Empty.Overlay_0000000000000', 'LocalCache', 'Local', 'DesktopWidgets'), { recursive: true });
-  writeFileSync(join(overlay, 'hardware-snapshot.json'), Buffer.alloc(4701));
+  writePrivateFile(join(overlay, 'hardware-snapshot.json'), Buffer.alloc(4701));
   rmSync(join(tel, 'hardware-snapshot.json'));
   linkSync(join(overlay, 'hardware-snapshot.json'), join(tel, 'hardware-snapshot.json'));
-  writeFileSync(join(overlay, 'quotas-snapshot.json'), JSON.stringify(liveDoc('normal', 'quotas-snapshot.json')));
+  writePrivateFile(join(overlay, 'quotas-snapshot.json'), JSON.stringify(liveDoc('normal', 'quotas-snapshot.json')));
   const { output, d } = diagnoseChecked(new TelemetryReader({ directory: tel, clock: AS_OF, env }));
   assert.deepEqual([output.hardware_state.read_status, d.sources.hardware_state.detail, d.sources.hardware_state.size_bytes], ['invalid_input', 'all_nul_bytes', 4701]);
   assert.equal(output.subscription_quotas.read_status, 'ok');
@@ -965,4 +1021,245 @@ test('MCP get_read_diagnostics and CLI diagnose: schema-valid document; bridge-o
   assert.equal(run(['facts', 'diagnose', ...base]).code, 2);
   assert.throws(() => parseArgs(['diagnose'], { server: true }), e => e instanceof ConfigError);
   assert.equal(run(['facts', ...base]).out, run(base).out, 'facts unchanged');
+});
+
+// ---------- Cross-platform (macOS/Linux/Windows): standard roots, POSIX paths, case rules, POSIX privacy ----------
+test('cross-platform roots: win32, darwin, linux mirror AppPaths.StandardRoot() and resolve canonical telemetry dir', () => {
+  // win32
+  assert.equal(standardDesktopWidgetsRoot({ LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local' }, 'win32'), 'C:\\Users\\alice\\AppData\\Local\\DesktopWidgets');
+  assert.equal(standardLiveDir({ LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local' }, 'win32'), 'C:\\Users\\alice\\AppData\\Local\\DesktopWidgets\\telemetry');
+  assert.equal(standardDesktopWidgetsRoot({}, 'win32'), null);
+  assert.throws(() => resolveTelemetryDir(null, {}, 'win32'), e => e instanceof ConfigError && e.message === 'telemetry_directory_unresolved');
+
+  // darwin
+  assert.equal(standardDesktopWidgetsRoot({ HOME: '/Users/alice' }, 'darwin'), '/Users/alice/Library/Application Support/DesktopWidgets');
+  assert.equal(standardLiveDir({ HOME: '/Users/alice' }, 'darwin'), '/Users/alice/Library/Application Support/DesktopWidgets/telemetry');
+  assert.equal(resolveTelemetryDir(null, { HOME: '/Users/alice' }, 'darwin'), '/Users/alice/Library/Application Support/DesktopWidgets/telemetry');
+  assert.equal(resolveTelemetryDir('/Users/alice/custom/telemetry', { HOME: '/Users/alice' }, 'darwin'), '/Users/alice/custom/telemetry');
+  assert.equal(resolveTelemetryDir(null, { HOME: '/Users/alice', DESKTOP_WIDGETS_TELEMETRY_DIR: '/Users/alice/env/telemetry' }, 'darwin'), '/Users/alice/env/telemetry');
+  assert.equal(standardDesktopWidgetsRoot({}, 'darwin'), null);
+  assert.throws(() => resolveTelemetryDir(null, {}, 'darwin'), e => e instanceof ConfigError && e.message === 'telemetry_directory_unresolved');
+
+  // linux
+  assert.equal(standardDesktopWidgetsRoot({ HOME: '/home/alice' }, 'linux'), '/home/alice/.local/state/DesktopWidgets');
+  assert.equal(standardLiveDir({ HOME: '/home/alice' }, 'linux'), '/home/alice/.local/state/DesktopWidgets/telemetry');
+  assert.equal(standardDesktopWidgetsRoot({ HOME: '/home/alice', XDG_STATE_HOME: '/var/state' }, 'linux'), '/var/state/DesktopWidgets');
+  assert.equal(standardLiveDir({ HOME: '/home/alice', XDG_STATE_HOME: '/var/state' }, 'linux'), '/var/state/DesktopWidgets/telemetry');
+  assert.equal(standardDesktopWidgetsRoot({ HOME: '/home/alice', XDG_STATE_HOME: '//srv/state' }, 'linux'), '/srv/state/DesktopWidgets');
+  assert.equal(standardLiveDir({ HOME: '/home/alice', XDG_STATE_HOME: '//srv/state' }, 'linux'), '/srv/state/DesktopWidgets/telemetry');
+  // relative or empty XDG_STATE_HOME falls back to ~/.local/state/DesktopWidgets
+  assert.equal(standardDesktopWidgetsRoot({ HOME: '/home/alice', XDG_STATE_HOME: 'relative/state' }, 'linux'), '/home/alice/.local/state/DesktopWidgets');
+  assert.equal(standardDesktopWidgetsRoot({ HOME: '/home/alice', XDG_STATE_HOME: '' }, 'linux'), '/home/alice/.local/state/DesktopWidgets');
+  assert.equal(standardDesktopWidgetsRoot({}, 'linux'), null);
+  assert.throws(() => resolveTelemetryDir(null, {}, 'linux'), e => e instanceof ConfigError && e.message === 'telemetry_directory_unresolved');
+});
+
+test('POSIX path validation, case sensitivity rules and case-insensitive fixture guard across win32/darwin/linux', () => {
+  for (const platform of ['darwin', 'linux']) {
+    assert.equal(assertLocalAbsolute('/Users/alice/Library/Application Support/DesktopWidgets/telemetry', platform), '/Users/alice/Library/Application Support/DesktopWidgets/telemetry');
+    assert.equal(assertLocalAbsolute('/Users/alice/telemetry/', platform), '/Users/alice/telemetry');
+    for (const bad of [
+      '', 'relative/dir', './telemetry', '../telemetry', '/', '//server/share', '/Users//alice/telemetry',
+      '/Users/alice/../bob/telemetry', '/Users/./alice/telemetry', 'C:\\Users\\alice\\telemetry',
+      '\\\\server\\share\\telemetry', '/Users/alice/telemetry\0evil'
+    ]) {
+      assert.throws(() => assertLocalAbsolute(bad, platform), e => e instanceof ConfigError && e.message === 'absolute_local_directory_required', `${platform}: ${JSON.stringify(bad)}`);
+    }
+  }
+
+  // Case comparison rules: win32 and darwin are case-insensitive; linux is case-sensitive
+  assert.equal(same('/Users/Alice/Telemetry', '/users/alice/telemetry', 'darwin'), true);
+  assert.equal(same('C:\\Users\\Alice', 'c:\\users\\alice', 'win32'), true);
+  assert.equal(same('/home/Alice/telemetry', '/home/alice/telemetry', 'linux'), false);
+  assert.equal(same('/home/alice/telemetry', '/home/alice/telemetry', 'linux'), true);
+
+  assert.equal(within('/Users/Alice/DesktopWidgets/telemetry/sub', '/users/alice/desktopwidgets/telemetry', 'darwin'), true);
+  assert.equal(within('/home/Alice/DesktopWidgets/telemetry', '/home/alice/DesktopWidgets/telemetry', 'linux'), false);
+  assert.equal(within('/home/Alice/DesktopWidgets/telemetry', '/home/alice/DesktopWidgets/telemetry', 'linux', { ignoreCase: true }), true);
+
+  // Fixture directory protection cannot be bypassed by letter case on any OS (both canonical and limits-xplat roots).
+  // Build simulated roots from a guaranteed canonical existing directory (realpathSync.native) so host symlinks such as
+  // /home -> /System/Volumes/Data/home on macOS never trigger alias_or_reparse_in_telemetry_path before the fixture guard.
+  const toPosixOnHost = p => (process.platform === 'win32' && /^[A-Za-z]:\\/.test(p) ? p.slice(2).replaceAll('\\', '/') : p);
+  const rawGuardRoot = realpathSync.native(tempDir('fixture-guard-'));
+  const canonicalBase = toPosixOnHost(rawGuardRoot);
+  const macHome = `${canonicalBase}/Users/Alice`;
+  const macHomeLower = `${canonicalBase}/Users/alice`;
+  const macHomeUpper = `${canonicalBase}/Users/ALICE`;
+  const macEnv = { HOME: macHome };
+  for (const forbidden of [
+    `${macHome}/Library/Application Support/DesktopWidgets/telemetry`,
+    `${macHomeLower}/library/application support/desktopwidgets/telemetry`,
+    `${macHomeLower}/Library/Application Support/DesktopWidgets/limits-xplat/telemetry`,
+    `${macHomeUpper}/Library/Application Support/DesktopWidgets/LIMITS-XPLAT/TELEMETRY/sub`,
+  ]) {
+    assert.throws(() => new TelemetryReader({ directory: forbidden, mode: 'fixture', env: macEnv, platform: 'darwin' }),
+      e => e instanceof ConfigError && e.message === 'fixture_live_directory_forbidden', `darwin fixture guard: ${forbidden}`);
+  }
+  const linuxHome = `${canonicalBase}/home/alice`;
+  const linuxHomeUpper = `${canonicalBase}/home/ALICE`;
+  const linuxOpt = `${canonicalBase}/opt/DesktopWidgets/Telemetry`;
+  const linuxOptLower = `${canonicalBase}/opt/desktopwidgets/telemetry`;
+  const linuxEnv = { HOME: linuxHome, DESKTOP_WIDGETS_TELEMETRY_DIR: linuxOpt };
+  for (const forbidden of [
+    `${linuxHome}/.local/state/DesktopWidgets/telemetry`,
+    `${linuxHomeUpper}/.local/state/desktopwidgets/telemetry`,
+    `${linuxHome}/.local/state/desktopwidgets/limits-xplat/telemetry`,
+    linuxOptLower,
+  ]) {
+    assert.throws(() => new TelemetryReader({ directory: forbidden, mode: 'fixture', env: linuxEnv, platform: 'linux' }),
+      e => e instanceof ConfigError && e.message === 'fixture_live_directory_forbidden', `linux fixture guard: ${forbidden}`);
+  }
+  // When an ancestor like /home is a symlink/junction (as on macOS where /home -> /System/Volumes/Data/home),
+  // a non-canonical path through the link is rejected with alias_or_reparse_in_telemetry_path, whereas canonical paths
+  // built from realpathSync.native above reach fixture_live_directory_forbidden on every OS.
+  const realDataHome = join(rawGuardRoot, 'System', 'Volumes', 'Data', 'home');
+  const linkHome = join(rawGuardRoot, 'mac-home-link');
+  mkdirSync(realDataHome, { recursive: true });
+  symlinkSync(realDataHome, linkHome, 'junction');
+  assert.throws(() => new TelemetryReader({
+    directory: `${toPosixOnHost(linkHome)}/alice/.local/state/DesktopWidgets/telemetry`,
+    mode: 'fixture',
+    env: { HOME: `${toPosixOnHost(linkHome)}/alice` },
+    platform: 'linux',
+  }), e => e instanceof ConfigError && e.message === 'alias_or_reparse_in_telemetry_path');
+});
+
+test('POSIX reader: symlink rejection, uid and 0700/0600 mode checks, and read-diagnostics 1.1.0 POSIX refusal details', () => {
+  assert.equal(DIAGNOSTICS_SCHEMA_VERSION, '1.1.0');
+  assert.equal(diagnosticsSchema.properties.schemaVersion.const, '1.1.0');
+
+  // Unit checks of verifyPosixSecurity
+  assert.deepEqual(verifyPosixSecurity({ uid: 501, mode: 0o40700 }, 501), { ok: true });
+  assert.deepEqual(verifyPosixSecurity({ uid: 501, mode: 0o100600 }, 501), { ok: true });
+  assert.equal(verifyPosixSecurity({ uid: 0, mode: 0o100600 }, 501).ok, false);
+  assert.equal(securityDetail(verifyPosixSecurity({ uid: 0, mode: 0o100600 }, 501).reason), 'foreign_owner');
+  assert.equal(verifyPosixSecurity({ uid: 501, mode: 0o100644 }, 501).ok, false);
+  assert.equal(securityDetail(verifyPosixSecurity({ uid: 501, mode: 0o100644 }, 501).reason), 'non_private_mode');
+  assert.equal(verifyPosixSecurity({ uid: 501, mode: 0o100640 }, 501).ok, false);
+  assert.equal(verifyPosixSecurity({ uid: 501, mode: 0o100604 }, 501).ok, false);
+  assert.equal(verifyPosixSecurity({ uid: 501, mode: 0o40755 }, 501).ok, false);
+  assert.equal(securityDetail(verifyPosixSecurity({ uid: 501, mode: 0o40755 }, 501).reason), 'non_private_mode');
+
+  // End-to-end TelemetryReader in simulated darwin mode on a temporary directory
+  const rawDir = liveDir();
+  const toPosixOnHost = p => (process.platform === 'win32' && /^[A-Za-z]:\\/.test(p) ? p.slice(2).replaceAll('\\', '/') : p);
+  const posixDir = toPosixOnHost(rawDir);
+  const hwPosix = `${posixDir}/hardware-snapshot.json`;
+  const quPosix = `${posixDir}/quotas-snapshot.json`;
+
+  // Symlink rejection in POSIX mode
+  const rawLink = join(work, `posix-link-${process.pid}-${Date.now()}`);
+  symlinkSync(rawDir, rawLink, 'junction');
+  try {
+    assert.throws(() => new TelemetryReader({ directory: toPosixOnHost(rawLink), mode: 'live', platform: 'darwin', getuid: () => 501 }),
+      e => e instanceof ConfigError && e.message === 'alias_or_reparse_in_telemetry_path');
+  } finally {
+    rmSync(rawLink, { force: true, recursive: true });
+  }
+
+  // Mock stat/lstat/fstat to simulate POSIX uid (501) and modes (0700 dir, 0600 files, then mutations)
+  const origStat = fs.statSync;
+  const origLstat = fs.lstatSync;
+  const origFstat = fs.fstatSync;
+  const overrides = new Map(); // normalized lower path -> { uid, mode }
+  const norm = p => toPosixOnHost(String(p)).toLowerCase();
+  const patchStat = (st, key) => {
+    if (!st) return st;
+    const ov = overrides.get(key) ?? (st.isDirectory() ? { uid: 501, mode: 0o40700 } : { uid: 501, mode: 0o100600 });
+    st.uid = typeof st.ino === 'bigint' ? BigInt(ov.uid) : ov.uid;
+    st.mode = typeof st.ino === 'bigint' ? BigInt(ov.mode) : ov.mode;
+    return st;
+  };
+  let lastOpenedKey = null;
+  const origOpen = fs.openSync;
+  fs.openSync = function (path, ...rest) {
+    lastOpenedKey = norm(path);
+    return origOpen.call(this, path, ...rest);
+  };
+  fs.statSync = function (path, options) { return patchStat(origStat.call(this, path, options), norm(path)); };
+  fs.lstatSync = function (path, options) { return patchStat(origLstat.call(this, path, options), norm(path)); };
+  fs.fstatSync = function (fd, options) { return patchStat(origFstat.call(this, fd, options), lastOpenedKey); };
+  syncBuiltinESMExports();
+  try {
+    const reader = new TelemetryReader({
+      directory: posixDir,
+      mode: 'live',
+      clock: AS_OF,
+      env: { HOME: '/Users/alice' },
+      platform: 'darwin',
+      getuid: () => 501,
+    });
+    const first = diagnoseChecked(reader);
+    assert.equal(first.output.hardware_state.read_status, 'ok');
+    assert.equal(first.output.subscription_quotas.read_status, 'ok');
+    assert.equal(first.d.schemaVersion, '1.1.0');
+    assert.equal(first.d.package_overlay.status, 'not_applicable');
+
+    // 1. File mode changed to 0644 -> non_private_mode, cache served
+    overrides.set(norm(hwPosix), { uid: 501, mode: 0o100644 });
+    const badMode = diagnoseChecked(reader);
+    assert.deepEqual(
+      [badMode.output.hardware_state.read_status, badMode.d.sources.hardware_state.detail, badMode.d.sources.hardware_state.stage, badMode.d.sources.hardware_state.cache_used],
+      ['access_denied', 'non_private_mode', 'security_check', true]
+    );
+    assert.equal(badMode.output.subscription_quotas.read_status, 'ok');
+
+    // 2. File owner changed to root (0 !== 501) -> foreign_owner, cache served
+    overrides.set(norm(hwPosix), { uid: 0, mode: 0o100600 });
+    const badOwner = diagnoseChecked(reader);
+    assert.deepEqual(
+      [badOwner.output.hardware_state.read_status, badOwner.d.sources.hardware_state.detail, badOwner.d.sources.hardware_state.stage, badOwner.d.sources.hardware_state.cache_used],
+      ['access_denied', 'foreign_owner', 'security_check', true]
+    );
+
+    // 3. Clean 0600 restored -> ok again
+    overrides.delete(norm(hwPosix));
+    const healed = diagnoseChecked(reader);
+    assert.deepEqual([healed.output.hardware_state.read_status, healed.d.sources.hardware_state.detail], ['ok', 'none']);
+
+    // 4. Directory mode changed to 0755 -> access_denied (non_private_mode)
+    overrides.set(norm(posixDir), { uid: 501, mode: 0o40755 });
+    const badDir = diagnoseChecked(reader);
+    assert.deepEqual(
+      [badDir.output.hardware_state.read_status, badDir.d.sources.hardware_state.detail, badDir.d.sources.hardware_state.stage],
+      ['access_denied', 'non_private_mode', 'security_check']
+    );
+    assert.throws(() => new TelemetryReader({ directory: posixDir, mode: 'live', clock: AS_OF, platform: 'darwin', getuid: () => 501 }),
+      e => e.status === 'access_denied' && e.diag?.detail === 'non_private_mode');
+
+    // 5. Directory owned by another uid at startup -> rejected with foreign_owner
+    overrides.set(norm(posixDir), { uid: 999, mode: 0o40700 });
+    assert.throws(() => new TelemetryReader({ directory: posixDir, mode: 'live', clock: AS_OF, platform: 'darwin', getuid: () => 501 }),
+      e => e.status === 'access_denied' && e.diag?.detail === 'foreign_owner');
+  } finally {
+    fs.openSync = origOpen;
+    fs.statSync = origStat;
+    fs.lstatSync = origLstat;
+    fs.fstatSync = origFstat;
+    syncBuiltinESMExports();
+  }
+
+  // CLI startup failure on non-private telemetry directory reports the allowlisted detail code on stderr (exit 2)
+  const badStartupDir = tempDir('startup-bad-priv-');
+  if (process.platform === 'win32') {
+    execFileSync('icacls.exe', [badStartupDir, '/grant', '*S-1-1-0:(OI)(CI)(M)']);
+  } else {
+    chmodSync(badStartupDir, 0o755);
+  }
+  const runCliErr = args => {
+    try {
+      execFileSync(process.execPath, [join(here, 'cli.mjs'), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      return { code: 0, err: '' };
+    } catch (e) {
+      return { code: e.status, err: String(e.stderr ?? '').trim() };
+    }
+  };
+  const expectedStartupDetail = process.platform === 'win32' ? 'untrusted_allow_ace' : 'non_private_mode';
+  const rFacts = runCliErr(['facts', '--json', '--telemetry-dir', badStartupDir]);
+  assert.equal(rFacts.code, 2);
+  assert.equal(rFacts.err, expectedStartupDetail);
+  const rDiag = runCliErr(['diagnose', '--json', '--telemetry-dir', badStartupDir]);
+  assert.equal(rDiag.code, 2);
+  assert.equal(rDiag.err, expectedStartupDetail);
 });

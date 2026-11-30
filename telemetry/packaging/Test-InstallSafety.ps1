@@ -256,11 +256,11 @@ try {
     $f3a = Join-Path $WorkRoot 'root-f3a'
     $r = Run-Script 'Install-Bridge.ps1' @('-SourceRoot', $SourceRoot, '-InstallRoot', $f3a, '-RegisterClients', '-ClientsHomeDir', 'relative\home')
     Check 'install_refuses_relative_clientshomedir_before_installing' ($r.code -ne 0 -and $r.out -match 'ClientsHomeDir must be absolute' -and -not (Test-Path -LiteralPath $f3a)) "exit $($r.code)"
-    $brokenPkg = Join-Path $WorkRoot 'pkg-broken'
-    New-Item -ItemType Directory -Path $brokenPkg | Out-Null
-    foreach ($f in 'Common.ps1', 'Install-Bridge.ps1', 'Register-Clients.ps1') { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination $brokenPkg }   # Registration.ps1 is deliberately missing
+    $brokenHome = Join-Path $WorkRoot 'home-f3b'
+    New-Item -ItemType Directory -Path $brokenHome | Out-Null
+    [IO.File]::WriteAllText((Join-Path $brokenHome '.claude.json'), '{ "mcpServers": ', (New-Object Text.UTF8Encoding($false)))
     $f3b = Join-Path $WorkRoot 'root-f3b'
-    $r = Run-Script (Join-Path $brokenPkg 'Install-Bridge.ps1') @('-SourceRoot', $SourceRoot, '-InstallRoot', $f3b, '-RegisterClients', '-ClientsHomeDir', $fakeHome)
+    $r = Run-Script 'Install-Bridge.ps1' @('-SourceRoot', $SourceRoot, '-InstallRoot', $f3b, '-RegisterClients', '-ClientsHomeDir', $brokenHome)
     $ib = $null; try { $ib = Json $r.out } catch { }
     Check 'install_reports_result_when_registration_throws' ($r.code -eq 1 -and $null -ne $ib -and $ib.action -eq 'installed' -and @($ib.registration)[0].status -eq 'error' -and (Test-Path -LiteralPath (Join-Path $f3b 'current.json')) -and (Test-Path -LiteralPath (Join-Path $f3b 'discovery.json'))) "exit $($r.code)"
 } finally {

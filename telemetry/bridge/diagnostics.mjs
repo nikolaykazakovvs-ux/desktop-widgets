@@ -1,5 +1,5 @@
 // Read diagnostics of the Widgets Bridge: the exact cause of each snapshot read and copies of snapshots in MSIX
-// package overlays. A separate versioned document (read-diagnostics 1.0.0, schema/read-diagnostics.schema.json):
+// package overlays. A separate versioned document (read-diagnostics 1.1.0, schema/read-diagnostics.schema.json):
 // bridge-output 1.0.0 and its closed read_status values are not changed. Never carries file contents, values,
 // SIDs or full paths. Read-only: it only lists directories and reads snapshot copies to tell whether they are
 // all NUL bytes.
@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fromJsonSchema } from '@modelcontextprotocol/server';
 import { ContractError, MAX_SNAPSHOT_BYTES } from './core.mjs';
 
-export const DIAGNOSTICS_SCHEMA_VERSION = '1.0.0';
+export const DIAGNOSTICS_SCHEMA_VERSION = '1.1.0';
 export const DIAGNOSTICS_KIND = 'widgets-bridge-read-diagnostics';
 const raw = JSON.parse(readFileSync(new URL('../schema/read-diagnostics.schema.json', import.meta.url), 'utf8'));
 // Published tool outputSchema: the self-contained schema without its registry $id (local refs only).
@@ -117,9 +117,9 @@ const MAX_COPIES = 64;
 // and that copy is served to it instead of the real file. The real paths of these copies are visible to every process,
 // so the scan finds them from inside and outside a package. served_to_this_process compares file identity with the
 // file this process reads under its telemetry directory.
-export function scanPackageOverlays({ localAppData, telemetryDir, files }) {
+export function scanPackageOverlays({ localAppData, telemetryDir, files, platform = process.platform }) {
   const result = { status: 'not_applicable', scanned_packages: null, packages_with_overlay: [], copies: [], truncated: false, check_failed: false };
-  if (!localAppData || process.platform !== 'win32') return result;
+  if (!localAppData || platform !== 'win32') return result;
   const packagesRoot = join(localAppData, 'Packages');
   let packages;
   try { packages = readdirSync(packagesRoot, { withFileTypes: true }); }

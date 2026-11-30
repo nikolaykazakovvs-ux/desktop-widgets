@@ -8,9 +8,11 @@ import { performance } from 'node:perf_hooks';
 import { outputStandardSchema } from './core.mjs';
 import { diagnosticsStandardSchema } from './diagnostics.mjs';
 import { parseArgs, createSource, ownMetrics } from './options.mjs';
+import { closeSddlHelper } from './sddl-helper.mjs';
 
 export const toolName = 'get_telemetry_and_quotas';
 export const diagnosticsToolName = 'get_read_diagnostics';
+process.once('exit', () => closeSddlHelper());
 try {
   const options = parseArgs(process.argv.slice(2), { server: true });
   const source = createSource(options); // fail closed at startup; never falls back fixture -> live
@@ -39,7 +41,7 @@ try {
       }
     });
     server.registerTool(diagnosticsToolName, {
-      description: 'Read-only diagnostics of the Desktop Widgets telemetry snapshot reads (read-diagnostics 1.0.0): the exact cause of each source read (for example invalid_json, invalid_utf8, all_nul_bytes, schema violation paths, OS error code, owner/DACL verdict) without file contents, and copies of the snapshots in MSIX package overlays (%LOCALAPPDATA%/Packages/<package>/LocalCache/Local/DesktopWidgets) that a packaged client reads instead of the real files. Call it when get_telemetry_and_quotas reports a read_status other than ok.',
+      description: 'Read-only diagnostics of the Desktop Widgets telemetry snapshot reads (read-diagnostics 1.1.0): the exact cause of each source read (for example invalid_json, invalid_utf8, all_nul_bytes, schema violation paths, OS error code, owner/DACL/POSIX mode verdict) without file contents, and copies of the snapshots in MSIX package overlays (%LOCALAPPDATA%/Packages/<package>/LocalCache/Local/DesktopWidgets) that a packaged client reads instead of the real files. Call it when get_telemetry_and_quotas reports a read_status other than ok.',
       inputSchema: z.strictObject({}),
       outputSchema: diagnosticsStandardSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -54,6 +56,9 @@ try {
     return server;
   });
 } catch (error) {
-  process.stderr.write(`${error.code === 'config_error' ? error.message : 'bridge_server_startup_failed'}\n`);
+  const code = error?.code === 'config_error'
+    ? error.message
+    : (typeof error?.diag?.detail === 'string' ? error.diag.detail : 'bridge_server_startup_failed');
+  process.stderr.write(`${code}\n`);
   process.exitCode = 2;
 }

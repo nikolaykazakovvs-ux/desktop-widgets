@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://schemas.desktop-widgets.invalid/telemetry/read-diagnostics/1.0.0/read-diagnostics.schema.json",
+  "$id": "https://schemas.desktop-widgets.invalid/telemetry/read-diagnostics/1.1.0/read-diagnostics.schema.json",
   "title": "read-diagnostics.schema.json",
   "description": "Exact cause of each snapshot read by the Widgets Bridge and copies of snapshots in MSIX package overlays. Separate document: bridge-output 1.0.0 is not changed. Never carries file contents, values or full paths.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "schemaVersion": { "const": "1.0.0" },
+    "schemaVersion": { "const": "1.1.0" },
     "kind": { "const": "widgets-bridge-read-diagnostics" },
     "bridge_output_schemaVersion": { "const": "1.0.0" },
     "mode": { "enum": ["fixture", "live"] },
@@ -49,6 +49,8 @@
             "directory_identity_changed",
             "not_regular_file",
             "untrusted_owner",
+            "foreign_owner",
+            "non_private_mode",
             "untrusted_allow_ace",
             "null_dacl",
             "unknown_ace_type",

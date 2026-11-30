@@ -26,14 +26,14 @@ export function parseArgs(argv, { server = false, cli = false } = {}) {
 }
 
 // Returns functions producing one validated bridge-output per call (same core for CLI and MCP) and one read
-// diagnostics document (read-diagnostics 1.0.0) per call.
-export function createSource(options, env = process.env) {
+// diagnostics document (read-diagnostics 1.1.0) per call.
+export function createSource(options, env = process.env, platform = process.platform) {
   if (options.fixture) {
-    const fixture = loadFixture(options.fixture, { asOf: options.asOf, env });
+    const fixture = loadFixture(options.fixture, { asOf: options.asOf, env, platform });
     if (fixture.kind === 'output') return { mode: 'fixture', read: () => fixture.output, diagnose: () => diagnosticsOfOutput(fixture.output, FILES), reader: null };
     return { mode: 'fixture', read: () => fixture.reader.read(), diagnose: () => fixture.reader.diagnose().diagnostics, reader: fixture.reader };
   }
-  const reader = new TelemetryReader({ directory: resolveTelemetryDir(options.telemetryDir, env), mode: 'live', env, clock: options.asOf });
+  const reader = new TelemetryReader({ directory: resolveTelemetryDir(options.telemetryDir, env, platform), mode: 'live', env, clock: options.asOf, platform });
   return { mode: 'live', read: () => reader.read(), diagnose: () => reader.diagnose().diagnostics, reader };
 }
 
