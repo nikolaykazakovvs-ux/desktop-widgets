@@ -33,7 +33,8 @@ namespace DesktopWidgets.Limits.App
         readonly StateStore state;
         readonly ScrollViewer scroll;
         readonly ProviderTabs tabs;
-        public bool IsTrayPreview { get; set; }
+        public bool IsTrayPreview { get; }
+        bool trackPosition;
         bool gripMenuOpen;
         internal bool HasOpenInteraction => gripMenuOpen || drag != null || OwnedWindows.Any(w => w.IsVisible);
         string shownLayout, shownProvider;
@@ -47,9 +48,11 @@ namespace DesktopWidgets.Limits.App
         Palette palette = new Palette(false);
         Drag drag;
 
-        public CardWindow(StateStore state, IReadOnlyList<ServiceConfig> providers, Control header = null)
+        public CardWindow(StateStore state, IReadOnlyList<ServiceConfig> providers, Control header = null, bool trayPreview = false)
         {
             this.state = state;
+            IsTrayPreview = trayPreview;
+            ShowActivated = !OperatingSystem.IsWindows() && !trayPreview;
             Title = "Лимиты нейросетей";
             SizeToContent = SizeToContent.Height;
             CanResize = false;
@@ -101,7 +104,15 @@ namespace DesktopWidgets.Limits.App
                 EndDrag(false);
                 e.Handled = true;
             };
-            PositionChanged += (_, _) => { if (!IsTrayPreview) state.SavePosition(Position.X, Position.Y); };
+            PositionChanged += (_, e) =>
+            {
+                if (!trackPosition || !IsVisible) return;
+                if (state.Left != e.Point.X || state.Top != e.Point.Y)
+                    state.SavePosition(e.Point.X, e.Point.Y);
+                if (Screens.ScreenFromWindow(this) is { } screen)
+                    MaxHeight = Placement.CardHeightLimit(screen.WorkingArea.Height, MonitorScale(screen));
+            };
+            if (OperatingSystem.IsWindows()) WindowsWindowRegion.Attach(this);
             SetProviders(providers);
             ApplyAppearance(false);
         }
@@ -121,14 +132,37 @@ namespace DesktopWidgets.Limits.App
             return new CoreRect(Position.X, Position.Y, (int)Math.Ceiling(Bounds.Width * scale), (int)Math.Ceiling(Math.Max(Bounds.Height, 120) * scale));
         }
 
+        public void ShowPlaced()
+        {
+            trackPosition = false;
+            Place();
+            Show();
+            Place();
+            trackPosition = true;
+            if (state.Left != Position.X || state.Top != Position.Y) state.SavePosition(Position.X, Position.Y);
+        }
+
+        double MonitorScale(Avalonia.Platform.Screen screen) => OperatingSystem.IsWindows() ? screen.Scaling : DesktopScaling;
+
         public CoreRect Place()
         {
             if (IsTrayPreview) return PixelBounds();
             var (areas, primary) = WorkAreas();
-            if (areas.Count > 0) MaxHeight = Math.Max(120, areas[primary].H / DesktopScaling - 24);
-            var size = PixelBounds();
+            if (areas.Count == 0) return PixelBounds();
+            CoreRect? probe = null;
+            if (state.Left.HasValue && state.Top.HasValue)
+            {
+                probe = new CoreRect(state.Left.Value, state.Top.Value,
+                    Math.Max(1, (int)(Width * DesktopScaling)), Math.Max(1, (int)(Bounds.Height * DesktopScaling)));
+            }
+            var scales = Screens.All.Select(MonitorScale).ToArray();
+            var (monitor, height) = Placement.CardMonitor(probe, areas, primary, scales);
+            MaxHeight = height;
+            double scale = scales[monitor];
+            Measure(new Size(Width, MaxHeight));
+            var size = new CoreRect(0, 0, (int)Math.Ceiling(Width * scale), (int)Math.Ceiling(DesiredSize.Height * scale));
             CoreRect target = state.Left.HasValue && state.Top.HasValue
-                ? Placement.Fit(new CoreRect(state.Left.Value, state.Top.Value, size.W, size.H), areas, primary)
+                ? Placement.Fit(new CoreRect(state.Left.Value, state.Top.Value, size.W, size.H), new[] { areas[monitor] }, 0)
                 : Placement.Default(size.W, size.H, areas, primary);
             Position = new PixelPoint(target.X, target.Y);
             return target;
@@ -244,6 +278,7 @@ namespace DesktopWidgets.Limits.App
         ProviderCard CreateCard(ServiceConfig provider)
         {
             var card = new ProviderCard(provider);
+            if (IsTrayPreview) { card.Grip.IsVisible = false; return card; }
             var dots = new Canvas { Width = 7.2, Height = 11.8, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
             for (int row = 0; row < 3; row++)
                 for (int col = 0; col < 2; col++)
@@ -418,7 +453,8 @@ namespace DesktopWidgets.Limits.App
                 ? AutomationProperties.GetAutomationId(button) : null;
             body.Margin = new Thickness(0, state.Compact ? 8 : 10, 0, state.Compact ? 9 : 11);
             body.Children.Clear();
-            foreach (var dot in ((Canvas)card.Grip.Child).Children.OfType<Ellipse>()) dot.Fill = palette.Muted;
+            if (card.Grip.Child is Canvas dots)
+                foreach (var dot in dots.Children.OfType<Ellipse>()) dot.Fill = palette.Muted;
             string id = card.Config.Id;
             var service = snapshot ?? new ServiceSnapshot { Id = id, Title = card.Config.Title, Status = SvcStatus.NoData, StatusText = "опрос…" };
             body.Children.Add(ServiceHeader(service, now));

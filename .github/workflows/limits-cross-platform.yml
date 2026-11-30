@@ -73,7 +73,9 @@ jobs:
       - name: Package Windows app and run the extracted GUI
         if: runner.os == 'Windows'
         env:
-          LIMITS_SELFTEST_TRAY_HOVER: '1'
+          LIMITS_SELFTEST_PHYSICAL_POINTER: '1'
+          LIMITS_SELFTEST_TRAY_TARGET_PROBE: ${{ github.workspace }}/xplat/scripts/identify-tray-target.ps1
+          LIMITS_SELFTEST_MENU_ESCAPE: '1'
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'Limits-win-x64.zip'
@@ -90,7 +92,11 @@ jobs:
           $app = [Diagnostics.Process]::Start($start)
           try {
             if (-not $app.WaitForExit(240000)) { $app.Kill($true); throw 'GUI self-test timed out' }
-            if ($app.ExitCode -ne 0) { throw "GUI self-test failed ($($app.ExitCode))" }
+            if ($app.ExitCode -ne 0) {
+              $report = Get-Content "$env:RUNNER_TEMP/limits-selftest/report.json" -Raw | ConvertFrom-Json
+              $report.checks | Where-Object { -not $_.pass } | Format-List
+              throw "GUI self-test failed ($($app.ExitCode)): $($report.exception)"
+            }
           } finally { $app.Dispose() }
 
       - name: Package Mac app and run the extracted bundle
@@ -121,6 +127,23 @@ jobs:
           report = json.loads((result / "report.json").read_text(encoding="utf-8"))
           checks = report["checks"]
           required = {"cli_collect_claude", "window_visible", "tray_created", "tray_toggle_card", "preview_with_desktop", "preview_without_desktop", "preview_forgets_disabled_provider", "telemetry_published"}
+          if report["os"] == "Windows":
+              hover = report["windows_tray_hover"]
+              assert hover["status"] in ("passed", "skipped") and hover["detail"], hover
+              assert isinstance(hover["buttons"], list) and isinstance(hover["identified"], bool), hover
+              tooltip = next(item["detail"]["tooltip"] for item in checks if item["name"] == "tray_created")
+              rect = hover["shell_rect"]
+              visible_icon = bool(hover["taskbar_visible"] and rect and rect[2] > 0 and rect[3] > 0 and any(
+                  not b["offscreen"] and b["name"] == tooltip and b["rect"] == rect for b in hover["buttons"]))
+              assert hover["identified"] == visible_icon == (hover["status"] == "passed"), hover
+              if hover["identified"]:
+                  assert hover["cursor_available"] and hover["shell_rect"], hover
+                  required.add("windows_tray_pointer")
+              else:
+                  assert all(item["name"] != "windows_tray_pointer" for item in checks), hover
+                  print("SKIP physical tray pointer:", hover["detail"], "Taskbar buttons:", hover["buttons"])
+              required.update({"windows_tray_replay", "tray_menu_matches_label", "windows_native_tray_menu_matches_label", "second_instance_import_refused", "placement_restart", "wm_close_hides", "second_instance_shows", "windows_tray_escape", "windows_tray_theme", "feed_scrolls_on_target_monitor", "transparent_margins", "hotkey_service_window", "hotkey_conflict_reported", "startup_without_activation"})
+              assert (result / "tray-preview.png").stat().st_size > 0
           assert required <= {item["name"] for item in checks}
           assert all(item["pass"] for item in checks), report
           assert not report.get("exception"), report

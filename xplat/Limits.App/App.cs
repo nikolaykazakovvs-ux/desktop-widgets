@@ -22,6 +22,11 @@ namespace DesktopWidgets.Limits.App
         public StateStore State { get; private set; }
         WindowsShortcut usingShortcut;
         SettingsWindow settings;
+        string shortcutError;
+        internal nint ShortcutHandle => usingShortcut?.Handle ?? 0;
+        internal string ShortcutError => shortcutError;
+        long? deactivatedAt;
+        internal bool StartupActivated { get; private set; }
         DateTime? lastAttempt;
 
         public override void Initialize()
@@ -54,7 +59,15 @@ namespace DesktopWidgets.Limits.App
                 UpdateHeader();
             };
             Controller.RefreshStateChanged += UpdateHeader;
-            Card.Opened += (_, __) => Dispatcher.UIThread.Post(() => Card.Place(), DispatcherPriority.Background);
+            Card.Deactivated += (_, _) => deactivatedAt = Environment.TickCount64;
+            Card.Closing += (_, e) =>
+            {
+                if (e.CloseReason is WindowCloseReason.WindowClosing or WindowCloseReason.Undefined)
+                {
+                    e.Cancel = true;
+                    HideCard();
+                }
+            };
             Card.SizeChanged += (_, __) =>
             {
                 if (Card.IsVisible) Dispatcher.UIThread.Post(() => Card.Place(), DispatcherPriority.Background);
@@ -63,10 +76,19 @@ namespace DesktopWidgets.Limits.App
             Card.Screens.Changed += (_, __) => Dispatcher.UIThread.Post(() => Card.Place(), DispatcherPriority.Background);
             Controller.WokeUp += _ => Dispatcher.UIThread.Post(() => Card.Place());
 
+            usingShortcut = WindowsShortcut.Register(State.Hotkey, ToggleCard, out shortcutError);
+            if (shortcutError != null) Controller.Log.Write(shortcutError);
             Tray = BuildTray();
-            usingShortcut = WindowsShortcut.Register(Card, State.Hotkey, ToggleCard);
             desktop.Exit += (_, __) => usingShortcut?.Dispose();
-            if (!State.Hidden || o.SelfTestDir != null) Card.Show();
+            if (!State.Hidden || o.SelfTestDir != null)
+            {
+                void OnActivation(object sender, EventArgs args) => StartupActivated = true;
+                Card.Activated += OnActivation;
+                Card.ShowPlaced();
+                Dispatcher.UIThread.Post(() => Card.Activated -= OnActivation, DispatcherPriority.ApplicationIdle);
+                StartupActivated |= Card.IsActive;
+            }
+            if (OperatingSystem.IsWindows()) Program.Instance.Listen(() => Dispatcher.UIThread.Post(ShowCard));
             SyncTray();
             StartTrayHover();
             desktop.Exit += (_, __) =>
@@ -189,10 +211,26 @@ namespace DesktopWidgets.Limits.App
         public void ToggleCard()
         {
             DismissPreview(true);
-            if (Card.IsVisible) { HideCard(); return; }
-            Card.Show();
-            Card.Place();
-            Card.Activate();
+            if (CardShown) { HideCard(); return; }
+            ShowCard();
+        }
+
+        bool CardShown => Card.IsVisible && Card.WindowState != WindowState.Minimized &&
+            (!OperatingSystem.IsWindows() || Card.Topmost || Card.IsActive || Environment.TickCount64 - deactivatedAt < 400);
+
+        internal void ShowCard()
+        {
+            DismissPreview(true);
+            if (Card.WindowState == WindowState.Minimized) Card.WindowState = WindowState.Normal;
+            if (!Card.IsVisible) Card.ShowPlaced();
+            else Card.Place();
+            if (OperatingSystem.IsWindows() && !Card.Topmost)
+            {
+                // Raise above ordinary windows even when Windows declines foreground activation.
+                Card.Topmost = true;
+                Card.Topmost = false;
+            }
+            if (Program.Options.SelfTestDir == null) Card.Activate();
             State.Hidden = false;
             State.Save();
             SyncTray();

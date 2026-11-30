@@ -7,10 +7,12 @@
     <ApplicationIcon>Assets/LimitsWidget.ico</ApplicationIcon>
     <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
     <ServerGarbageCollection>false</ServerGarbageCollection>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="DesktopWidgets.Limits.Tests" />
     <AvaloniaResource Include="Assets/**" />
   </ItemGroup>
   <ItemGroup>

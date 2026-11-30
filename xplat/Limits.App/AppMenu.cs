@@ -29,7 +29,7 @@ namespace DesktopWidgets.Limits.App
                 null => null
             } : loginItem?.Status;
 
-        WidgetMenuEntry[] MenuEntries(bool tray) => WidgetMenu.Build(tray, Card.IsVisible, loginItem != null || windowsLoginItem != null);
+        WidgetMenuEntry[] MenuEntries(bool tray, bool shown = false) => WidgetMenu.Build(tray, shown, loginItem != null || windowsLoginItem != null);
 
         void OpenCardMenu(Control anchor, bool header, bool preview = false)
         {
@@ -59,8 +59,16 @@ namespace DesktopWidgets.Limits.App
             return item;
         }
 
+        NativeMenuItem VisibilityItem(WidgetMenuEntry entry, bool shown)
+        {
+            var item = new NativeMenuItem(entry.Label);
+            item.Click += (_, _) => ExecuteTrayCommand(WidgetCommand.ShowHide, shown);
+            return item;
+        }
+
         NativeMenu CreateTrayMenu()
         {
+            bool shown = CardShown;
             NativeMenu Build(WidgetMenuEntry[] entries)
             {
                 var menu = new NativeMenu();
@@ -71,29 +79,43 @@ namespace DesktopWidgets.Limits.App
                         menu.Items.Add(new NativeMenuItemSeparator());
                         continue;
                     }
-                    var item = new NativeMenuItem(entry.Label);
+                    var item = entry.Command == WidgetCommand.ShowHide ? VisibilityItem(entry, shown) : new NativeMenuItem(entry.Label);
                     if (entry.Children.Length > 0) item.Menu = Build(entry.Children);
-                    else item.Click += (_, _) => Execute(entry.Command);
+                    else if (entry.Command != WidgetCommand.ShowHide) item.Click += (_, _) => Execute(entry.Command);
                     menu.Items.Add(item);
                     trayCommands.Add(entry.Command, item);
                 }
                 return menu;
             }
-            var menu = Build(MenuEntries(true));
+            var menu = Build(MenuEntries(true, shown));
+            if (shortcutError != null) menu.Items.Add(new NativeMenuItem(shortcutError) { IsEnabled = false });
             menu.NeedsUpdate += (_, _) => SyncTray();
             menu.Opening += (_, _) => { trayMenuOpen = true; DismissPreview(true); };
             menu.Closed += (_, _) => trayMenuOpen = false;
             return menu;
         }
 
-        void SyncTray()
+        internal void SyncTray()
         {
             if (trayCommands.Count == 0) return;
+            bool shown = CardShown;
             var registration = LoginRegistration();
             void Sync(WidgetMenuEntry entry)
             {
                 if (entry.Command == WidgetCommand.Separator) return;
                 var item = trayCommands[entry.Command];
+                if (entry.Command == WidgetCommand.ShowHide)
+                {
+                    // A presenter can deliver Click after Closed. The old item keeps the
+                    // action printed on it even when a subsequent update installs a new item.
+                    if (!trayMenuOpen && item.Header != entry.Label && Tray?.Menu is { } menu)
+                    {
+                        var replacement = VisibilityItem(entry, shown);
+                        menu.Items[menu.Items.IndexOf(item)] = replacement;
+                        trayCommands[entry.Command] = replacement;
+                    }
+                    return;
+                }
                 var (label, check, enabled) = MenuState(entry, registration);
                 item.Header = label;
                 item.IsEnabled = enabled;
@@ -104,7 +126,7 @@ namespace DesktopWidgets.Limits.App
                 }
                 foreach (var child in entry.Children) Sync(child);
             }
-            foreach (var entry in MenuEntries(true)) Sync(entry);
+            foreach (var entry in MenuEntries(true, shown)) Sync(entry);
         }
 
         (string Label, bool? Check, bool Enabled) MenuState(WidgetMenuEntry entry, MacLoginItem.Registration? registration)
@@ -143,11 +165,17 @@ namespace DesktopWidgets.Limits.App
             return (label, check, enabled);
         }
 
+        internal void ExecuteTrayCommand(WidgetCommand command, bool shownAtOpen)
+        {
+            if (command != WidgetCommand.ShowHide) Execute(command);
+            else if (shownAtOpen) HideCard();
+            else ShowCard();
+        }
+
         void Execute(WidgetCommand command)
         {
             switch (command)
             {
-                case WidgetCommand.ShowHide: ToggleCard(); return;
                 case WidgetCommand.Refresh: _ = Controller.RefreshAsync(); return;
                 case WidgetCommand.AlwaysOnTop: ToggleTopmost(); return;
                 case WidgetCommand.Settings: OpenSettings(false); return;

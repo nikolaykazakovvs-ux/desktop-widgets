@@ -15,7 +15,7 @@ $stage = Join-Path $parent ('.limits-windows-' + [Guid]::NewGuid().ToString('N')
 [void][IO.Directory]::CreateDirectory($stage)
 try {
     $payload = Join-Path $stage 'app'
-    $dotnet = if ($env:DOTNET) { $env:DOTNET } else { (Get-Command dotnet -CommandType Application).Source }
+    $dotnet = if ($env:DOTNET) { $env:DOTNET } else { (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source }
     & $dotnet publish (Join-Path $xplat 'Limits.App/Limits.App.csproj') -c Release -r win-x64 --self-contained true `
         -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false `
         --artifacts-path (Join-Path $stage 'build') -o $payload

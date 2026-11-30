@@ -143,6 +143,7 @@ namespace DesktopWidgets.Limits.App
                 surface = new Border { Margin = new Thickness(ShadowMargin), Padding = new Thickness(14, 10, 14, 12), Child = panel };
                 view.Child = surface;
                 Content = view;
+                if (OperatingSystem.IsWindows()) WindowsWindowRegion.Attach(this);
                 close = new Button
                 {
                     Width = 22, Height = 22, MinWidth = 0, MinHeight = 0, Padding = new Thickness(4),

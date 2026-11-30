@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using Avalonia;
+using DesktopWidgets.Limits.Platform;
 
 namespace DesktopWidgets.Limits.App
 {
@@ -42,22 +43,62 @@ namespace DesktopWidgets.Limits.App
     static class Program
     {
         public static Options Options;
+        public static WindowsInstance Instance;
 
         [STAThread]
         public static int Main(string[] args)
         {
+            AppPaths paths;
             try
             {
                 Options = Options.Parse(args);
+                paths = new AppPaths(Options.TelemetryDir, Options.ConfigDir);
+            }
+            catch (Exception ex) when (ex is ArgumentException or FormatException or OverflowException)
+            {
+                Console.Error.WriteLine(ex.Message);
+                return 2;
+            }
+
+            try
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    Instance = new WindowsInstance(paths.ConfigDirectory, requestShow: Options.ImportWpfDirectory == null);
+                    if (!Instance.IsPrimary)
+                    {
+                        if (Options.ImportWpfDirectory == null) return 0;
+                        const string message = "Импорт настроек отменён. Завершите работающий виджет с этим профилем и повторите импорт.";
+                        new FileLog(paths.ConfigDirectory).Write(message);
+                        Console.Error.WriteLine(message);
+                        return 2;
+                    }
+                }
                 if (Options.ImportWpfDirectory != null)
                 {
-                    var paths = new DesktopWidgets.Limits.Platform.AppPaths(Options.TelemetryDir, Options.ConfigDir);
-                    LegacyPreferences.Import(Options.ImportWpfDirectory, paths.ConfigDirectory);
+                    try { LegacyPreferences.Import(Options.ImportWpfDirectory, paths.ConfigDirectory); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+                    {
+                        Console.Error.WriteLine(ex.Message);
+                        return 2;
+                    }
                 }
+
+                RunDesktop(new FileLog(paths.ConfigDirectory), () =>
+                    BuildAvaloniaApp().StartWithClassicDesktopLifetime(Array.Empty<string>(), Avalonia.Controls.ShutdownMode.OnExplicitShutdown));
+                return SelfTest.ExitCode;
             }
-            catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 2; }
-            BuildAvaloniaApp().StartWithClassicDesktopLifetime(Array.Empty<string>(), Avalonia.Controls.ShutdownMode.OnExplicitShutdown);
-            return SelfTest.ExitCode;
+            finally { if (OperatingSystem.IsWindows()) Instance?.Dispose(); }
+        }
+
+        internal static void RunDesktop(FileLog log, Action start)
+        {
+            try { start(); }
+            catch (Exception ex)
+            {
+                log.Write(ex.ToString());
+                throw; // Preserve runtime termination and the native crash reporter.
+            }
         }
 
         public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>()
