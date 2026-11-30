@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -58,11 +59,19 @@ def release(directory, tag):
             executable = "LimitsXplat.exe" if rid == "win-x64" else "Contents/MacOS/LimitsXplat"
             if executable not in index["files"]:
                 raise ValueError(f"No executable in {name}")
-            packaged = {p.filename for p in package.infolist() if not p.is_dir()}
-            if packaged != {"app-files.json", *(prefix + key for key in index["files"])}:
-                raise ValueError(f"Incomplete package inventory: {name}")
+            # ditto on macOS stores names decomposed (NFD), so "й" in "Лимиты.app" differs byte-wise
+            # from the NFC literal; compare normalized names and open entries by their stored names.
+            # Directory entries are skipped by the trailing slash and by the Unix directory mode, which
+            # some archivers store without the slash.
+            entries = {unicodedata.normalize("NFC", p.filename): p for p in package.infolist()
+                       if not p.is_dir() and (p.external_attr >> 16) & 0o170000 != 0o040000}
+            expected = {"app-files.json", *(unicodedata.normalize("NFC", prefix + key) for key in index["files"])}
+            if set(entries) != expected:
+                missing = sorted(expected - set(entries))[:8]
+                extra = sorted(set(entries) - expected)[:8]
+                raise ValueError(f"Incomplete package inventory: {name}; missing {missing}; extra {extra}")
             for key, sha256 in index["files"].items():
-                with package.open(prefix + key) as entry:
+                with package.open(entries[unicodedata.normalize("NFC", prefix + key)]) as entry:
                     if hashlib.file_digest(entry, "sha256").hexdigest() != sha256:
                         raise ValueError(f"Package hash mismatch: {name}, {key}")
         sha = digest(archive)
