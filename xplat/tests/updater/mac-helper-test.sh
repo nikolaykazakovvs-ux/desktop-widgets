@@ -17,6 +17,14 @@ if [[ "$1" == -dv ]]; then
     echo "CDHash=$hash" >&2
 fi
 MOCK
+cat > "$tools/ditto" <<'MOCK'
+#!/bin/bash
+set -eu
+/bin/cp -R "$1" "$2"
+if [[ $outcome == bad-copy ]]; then
+    printf '\n# simulated copy corruption\n' >> "$2/Contents/MacOS/LimitsXplat"
+fi
+MOCK
 cat > "$tools/osascript" <<'MOCK'
 #!/bin/bash
 set -eu
@@ -26,7 +34,7 @@ if [[ "$1" == -l ]]; then
     a=$5 b=$6
     mv "$a" "$a.tmp" && mv "$b" "$a" && mv "$a.tmp" "$b"
 else
-    [[ "$1" == -e && "$2" == *"with administrator privileges"* ]]
+    [[ "$1" == -e && "$2" == *"with administrator privileges"* ]] || exit 1
     echo prompt >> "$MAC_TEST_PROMPTS"
     shift 2
     exec "$@"
@@ -45,7 +53,7 @@ make_stage() {
         -e 's@/bin/ps @"$MAC_TEST_TOOLS/ps" @g' \
         -e 's@\[\[ -w \(${install%/\*}\) \]\]@[[ "$protected" == 0 ]]@' \
         "$scripts/apply-update.sh" > "$stage/apply.sh"
-    sed -e 's@/usr/bin/ditto@/bin/cp -R@g' -e 's@/usr/bin/codesign@"$MAC_TEST_TOOLS/codesign"@g' \
+    sed -e 's@/usr/bin/ditto@"$MAC_TEST_TOOLS/ditto"@g' -e 's@/usr/bin/codesign@"$MAC_TEST_TOOLS/codesign"@g' \
         -e 's@/usr/bin/osascript@"$MAC_TEST_TOOLS/osascript"@g' "$scripts/mac-files.sh" > "$stage/mac-files.sh"
     cat > "$next/Contents/MacOS/LimitsXplat" <<'NEW'
 #!/bin/bash
@@ -67,7 +75,7 @@ stop_child() {
     [[ -n "$pid" ]] && kill "$pid"
 }
 for protected in 0 1; do
-  for outcome in success rollback interrupt confirmed recover-failed; do
+  for outcome in success rollback bad-copy interrupt confirmed recover-failed; do
     export protected outcome
     target="$root/$protected-$outcome"
     stage="$target/staging/1.1.0"
@@ -96,12 +104,12 @@ OLD
         cp "$stage/mac-files.sh" "$target/clean.sh"
         cp "$stage/fault.sh" "$stage/mac-files.sh"
         run_helper install
-        [[ $result != 0 && -d "$install.bak" && -d "$stage" ]]
+        [[ $result != 0 && -d "$install.bak" && -d "$stage" ]] || exit 1
         cp "$target/clean.sh" "$stage/mac-files.sh"
         if [[ "$outcome" == recover-failed ]]; then
             echo '# locally changed' >> "$install/Contents/MacOS/LimitsXplat"
             run_helper recover 0 --apply-update-zip "$target/archive.zip"
-            [[ $result != 0 && -d "$install.update-lock" && -f "$stage/mac-files.sh" ]]
+            [[ $result != 0 && -d "$install.update-lock" && -f "$stage/mac-files.sh" ]] || exit 1
             [[ $(git hash-object "$install.bak/Contents/MacOS/LimitsXplat") == "$original" ]]
             for ((i=0; i<50; i++)); do [[ -s "$restarted" ]] && break; sleep .1; done
             kill "$(cat "$restarted")"
@@ -111,7 +119,7 @@ OLD
             continue
         fi
         run_helper recover 0
-        [[ $result == 0 && $(git hash-object "$install/Contents/MacOS/LimitsXplat") == "$original" ]]
+        [[ $result == 0 && $(git hash-object "$install/Contents/MacOS/LimitsXplat") == "$original" ]] || exit 1
         for ((i=0; i<50; i++)); do [[ -s "$restarted" ]] && break; sleep .1; done
         kill "$(cat "$restarted")"
         make_stage
@@ -124,11 +132,11 @@ OLD
              $0 == "trap - EXIT" { print "kill -KILL $$"; matches++ }
              END { if (matches != 1) exit 1 }' "$target/clean.sh" > "$stage/mac-files.sh"
         run_helper install
-        [[ $result != 0 && -e "$stage/health" && -d "$install.bak" ]]
+        [[ $result != 0 && -e "$stage/health" && -d "$install.bak" ]] || exit 1
         kill "$(cat "$stage/child.pid")"
         cp "$target/clean.sh" "$stage/mac-files.sh"
         run_helper recover 0
-        [[ $result == 0 && ! -e "$stage" && ! -e "$install.bak" && ! -e "$install.update-lock" ]]
+        [[ $result == 0 && ! -e "$stage" && ! -e "$install.bak" && ! -e "$install.update-lock" ]] || exit 1
         [[ $(git hash-object "$install/Contents/MacOS/LimitsXplat") == "$candidate" ]]
         for ((i=0; i<50; i++)); do [[ -s "$restarted" ]] && break; sleep .1; done
         kill "$(cat "$restarted")"
@@ -145,12 +153,12 @@ OLD
     if [[ $outcome == success && $protected == 0 ]]; then
         [[ $(cat "$ps_samples") == $'S\nZ' ]]
     fi
-    if [[ "$outcome" == rollback ]]; then
-        [[ $result != 0 && $(git hash-object "$install/Contents/MacOS/LimitsXplat") == "$original" ]]
+    if [[ "$outcome" == rollback || "$outcome" == bad-copy ]]; then
+        [[ $result != 0 && $(git hash-object "$install/Contents/MacOS/LimitsXplat") == "$original" ]] || exit 1
     else
-        [[ $result == 0 && $(git hash-object "$install/Contents/MacOS/LimitsXplat") == "$candidate" ]]
+        [[ $result == 0 && $(git hash-object "$install/Contents/MacOS/LimitsXplat") == "$candidate" ]] || exit 1
     fi
-    [[ ! -e "$install.bak" && ! -e "$stage" && ! -e "$install.update-lock" ]]
+    [[ ! -e "$install.bak" && ! -e "$stage" && ! -e "$install.update-lock" ]] || exit 1
     [[ $(wc -l < "$MAC_TEST_PROMPTS") -eq $((protected * transactions)) ]]
     echo "PASS simulated macOS bundle $outcome, protected=$protected"
   done

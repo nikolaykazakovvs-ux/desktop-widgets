@@ -6,7 +6,7 @@ reserved="$install.update-lock"
 backup="$install.bak"
 incoming="$reserved/Лимиты.app"
 token=${marker##*/}
-[[ "$install" == /*.app && ! -L "$install" && ! -L "$reserved" && ! -L "$backup" ]]
+[[ "$install" == /*.app && ! -L "$install" && ! -L "$reserved" && ! -L "$backup" ]] || exit 1
 signature() {
     /usr/bin/codesign --verify --deep --strict "$1" || return 1
     local digest
@@ -61,7 +61,7 @@ recover() {
 if [[ "$mode" == legacy && ! -f "$reserved/transaction" ]]; then
     # First-generation helpers left only the candidate's package inventory and signed bundles.
     # With no recorded child PID they cannot prove a commit. Restore the signed predecessor.
-    [[ -d "$reserved" && ! -L "$incoming" ]]
+    [[ -d "$reserved" && ! -L "$incoming" ]] || exit 1
     shopt -s dotglob nullglob
     for entry in "$reserved"/*; do [[ "$entry" == "$incoming" ]] || exit 1; done
     next=$(signature "$bundle")
@@ -75,7 +75,7 @@ if [[ "$mode" == legacy && ! -f "$reserved/transaction" ]]; then
         else
             live=$(signature "$install")
             if [[ "$live" == "$next" && "$saved" != "$next" ]]; then swap "$install" "$backup"
-            else [[ "$saved" == "$next" && "$live" != "$next" ]]; fi
+            else [[ "$saved" == "$next" && "$live" != "$next" ]] || exit 1; fi
             /bin/mv "$backup" "$reserved/discard"
         fi
     else
@@ -96,7 +96,7 @@ trap 'recover' EXIT
 old=$(signature "$install")
 next=$(signature "$bundle")
 /usr/bin/ditto "$bundle" "$incoming"
-[[ $(signature "$incoming") == "$next" && "$old" != "$next" ]]
+[[ $(signature "$incoming") == "$next" && "$old" != "$next" ]] || exit 1
 printf '%s %s\n' "$old" "$next" > "$reserved/inventories.tmp"
 /bin/mv "$reserved/inventories.tmp" "$reserved/inventories"
 swap "$install" "$incoming"
