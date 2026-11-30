@@ -1,0 +1,6 @@
+<Project>
+  <!-- Imported only by the integration test's N+1 publish. -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Limits.App'">
+    <Compile Include="$(MSBuildThisFileDirectory)Faults.cs" />
+  </ItemGroup>
+</Project>

@@ -1,12 +1,24 @@
 using System.Drawing;
 using DesktopWidgets.Limits.App;
 using DesktopWidgets.Limits.Core;
+using DesktopWidgets.Limits.Platform;
 using Xunit;
 
 namespace DesktopWidgets.Limits.Tests;
 
 public class TrayTargetTests
 {
+    [Theory]
+    [InlineData("Лимиты нейросетей", true)]
+    [InlineData("Лимиты нейросетей · Установлена последняя версия (0.4.0).", true)]
+    [InlineData("Лимиты нейросетей · Ошибка проверки: нет связи", true)]
+    [InlineData("Лимиты нейросетей · ", false)]
+    [InlineData("Лимиты нейросетей ·   ", false)]
+    [InlineData("Лимиты нейросетей 2", false)]
+    [InlineData(null, false)]
+    public void MacRecognizesItsStatusItemAfterUpdateCheck(string tooltip, bool expected) =>
+        Assert.Equal(expected, MacTrayHover.IsWidgetTooltip(tooltip));
+
     [Theory]
     [InlineData("Лимиты нейросетей", false, 790, 32, true)]
     [InlineData("Другой значок", false, 790, 32, false)]

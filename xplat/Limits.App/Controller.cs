@@ -181,7 +181,10 @@ namespace DesktopWidgets.Limits.App
         {
             if (disposed) return;
             if (Interlocked.Increment(ref refreshCalls) == 1) NotifyRefreshState();
-            try { await Task.WhenAll(providers.Select(p => RefreshProviderAsync(p, networkOnly))); }
+            try
+            {
+                await Task.WhenAll(providers.Select(p => RefreshProviderAsync(p, networkOnly)));
+            }
             finally { if (Interlocked.Decrement(ref refreshCalls) == 0) NotifyRefreshState(); }
         }
 

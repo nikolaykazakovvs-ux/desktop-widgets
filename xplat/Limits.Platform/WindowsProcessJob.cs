@@ -6,8 +6,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace DesktopWidgets.Limits.Platform
 {
-    // The handle belongs to one collection request. Closing it also terminates any remaining job members.
-    internal static class WindowsProcessJob
+    public static class WindowsProcessJob
     {
         [StructLayout(LayoutKind.Sequential)]
         struct BasicLimits
@@ -32,7 +31,15 @@ namespace DesktopWidgets.Limits.Platform
         static extern SafeFileHandle CreateJobObject(IntPtr attributes, IntPtr name);
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool SetInformationJobObject(SafeFileHandle job, int infoClass, ref ExtendedLimits info, uint length);
-        public static SafeFileHandle Create(int maximum)
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool QueryInformationJobObject(IntPtr job, int infoClass, out ExtendedLimits info, uint length, IntPtr returned);
+
+        public static bool CurrentJobHasNoLimits() =>
+            QueryInformationJobObject(IntPtr.Zero, 9, out var info, (uint)Marshal.SizeOf<ExtendedLimits>(), IntPtr.Zero)
+            && info.Basic.Flags == 0;
+
+        // The handle belongs to one collection request. Closing it also terminates any remaining job members.
+        internal static SafeFileHandle Create(int maximum)
         {
             if (!OperatingSystem.IsWindows()) return null;
             var job = CreateJobObject(IntPtr.Zero, IntPtr.Zero);

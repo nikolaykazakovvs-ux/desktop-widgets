@@ -17,7 +17,7 @@ public class StateStoreTests
         try
         {
             string path = Path.Combine(dir.FullName, "state.json");
-            const string original = """{"left":87,"top":23,"theme":"dark","services":{"kimi":{"enabled":true}}}""";
+            const string original = """{"left":87,"top":23,"theme":"dark","checkUpdates":false,"autoInstallUpdates":true,"future":{"key":7},"services":{"kimi":{"enabled":true}}}""";
             File.WriteAllText(path, original);
             StateStore state;
             using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
@@ -27,11 +27,19 @@ public class StateStoreTests
             }
             state.SavePosition(0, 0);
             Assert.Equal(original, File.ReadAllText(path));
+            string backup = Path.Combine(dir.FullName, "state.prev.json");
+            Assert.False(File.Exists(backup));
+            Assert.False(state.CheckUpdates);
+            Assert.True(state.AutoInstallUpdates);
             Assert.Equal(87, state.Left);
             Assert.Equal(23, state.Top);
             Assert.True(state.Preferences("kimi").Enabled);
             state.SavePosition(21, 42);
             var next = new StateStore(dir.FullName);
+            Assert.Equal(original, File.ReadAllText(backup));
+            var migrated = Json.Parse(File.ReadAllText(path));
+            Assert.Equal(1, Json.Num(Json.Get(migrated, "schemaVersion")));
+            Assert.Equal(7, Json.Num(Json.Get(Json.Get(migrated, "future"), "key")));
             Assert.Equal(21, next.Left);
             Assert.Equal("dark", next.Theme);
             Assert.True(next.Preferences("kimi").Enabled);

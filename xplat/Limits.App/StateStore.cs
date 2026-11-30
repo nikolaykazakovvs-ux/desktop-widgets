@@ -15,6 +15,8 @@ namespace DesktopWidgets.Limits.App
         IDictionary<string, object> previousDraft;
         bool legacyDefaults, needsInitialRead;
         IDictionary<string, object> values;
+        public bool CheckUpdates = true, AutoInstallUpdates;
+        public DateTimeOffset? LastUpdateCheck;
         public int? Left, Top;
         public bool Topmost = true, Locked, Hidden, Compact;
         public const double MinBackgroundOpacity = 0.1, MinScale = 0.6, MaxScale = 2;
@@ -44,6 +46,9 @@ namespace DesktopWidgets.Limits.App
             values = document;
             values ??= new Dictionary<string, object>();
             legacyDefaults = existing && document != null && Json.Get(values, "providerDefaults") as string != "opt-in";
+            CheckUpdates = Json.Bool(Json.Get(values, "checkUpdates")) ?? true;
+            AutoInstallUpdates = Json.Bool(Json.Get(values, "autoInstallUpdates")) ?? false;
+            LastUpdateCheck = DateTimeOffset.TryParse(Json.Get(values, "lastUpdateCheck") as string, out var lastCheck) ? lastCheck : null;
             Left = (int?)Json.Num(Json.Get(values, "left"));
             Top = (int?)Json.Num(Json.Get(values, "top"));
             Topmost = Json.Bool(Json.Get(values, "topmost")) ?? true;
@@ -172,6 +177,9 @@ namespace DesktopWidgets.Limits.App
         Dictionary<string, object> CurrentDocument()
         {
             var draft = Copy(values);
+            draft["checkUpdates"] = CheckUpdates;
+            draft["autoInstallUpdates"] = AutoInstallUpdates;
+            if (LastUpdateCheck.HasValue) draft["lastUpdateCheck"] = LastUpdateCheck.Value.ToString("O");
             if (!legacyDefaults) draft["providerDefaults"] = "opt-in";
             draft["left"] = Left;
             draft["top"] = Top;
@@ -207,6 +215,11 @@ namespace DesktopWidgets.Limits.App
                     return false;
                 }
                 var output = File.Exists(ConfigPath) ? MergeChanges(previousDraft, document, latest) : document;
+                if ((Json.Num(Json.Get(latest, "schemaVersion")) ?? 0) < 1)
+                {
+                    if (File.Exists(ConfigPath)) File.Copy(ConfigPath, Path.Combine(Path.GetDirectoryName(ConfigPath), "state.prev.json"), true);
+                    output["schemaVersion"] = 1;
+                }
                 using (var stream = DesktopWidgets.Limits.Platform.PrivateFile.CreateNew(tmp))
                 {
                     using var writer = new StreamWriter(stream, leaveOpen: true);

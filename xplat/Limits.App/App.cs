@@ -76,7 +76,8 @@ namespace DesktopWidgets.Limits.App
             Card.Screens.Changed += (_, __) => Dispatcher.UIThread.Post(() => Card.Place(), DispatcherPriority.Background);
             Controller.WokeUp += _ => Dispatcher.UIThread.Post(() => Card.Place());
 
-            usingShortcut = WindowsShortcut.Register(State.Hotkey, ToggleCard, out shortcutError);
+            if (!o.UpdateProbe && Environment.GetEnvironmentVariable("LIMITS_ISOLATED_DESKTOP") != "1")
+                usingShortcut = WindowsShortcut.Register(State.Hotkey, ToggleCard, out shortcutError);
             if (shortcutError != null) Controller.Log.Write(shortcutError);
             Tray = BuildTray();
             desktop.Exit += (_, __) => usingShortcut?.Dispose();
@@ -99,6 +100,7 @@ namespace DesktopWidgets.Limits.App
                 Tray?.Dispose();
             };
             Controller.Start();
+            InitializeUpdates(o, paths, desktop);
             if (o.SelfTestDir != null) _ = SelfTest.RunAsync(this, o, desktop);
             base.OnFrameworkInitializationCompleted();
         }

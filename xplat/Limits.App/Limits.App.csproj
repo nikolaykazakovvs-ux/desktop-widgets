@@ -13,6 +13,8 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="DesktopWidgets.Limits.Tests" />
+    <EmbeddedResource Include="../fixtures/claude-get-usage.json" LogicalName="update.fixture.json" />
+    <EmbeddedResource Include="../packaging/update/*" LogicalName="update.%(Filename)%(Extension)" />
     <AvaloniaResource Include="Assets/**" />
   </ItemGroup>
   <ItemGroup>

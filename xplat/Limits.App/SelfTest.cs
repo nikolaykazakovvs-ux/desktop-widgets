@@ -182,10 +182,11 @@ namespace DesktopWidgets.Limits.App
                 report["os_description"] = System.Runtime.InteropServices.RuntimeInformation.OSDescription;
                 report["arch"] = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString();
                 report["dotnet"] = Environment.Version.ToString();
+                report["version"] = AppUpdater.Version;
                 report["pid"] = Environment.ProcessId;
                 File.WriteAllText(Path.Combine(o.SelfTestDir, "pid"), Environment.ProcessId.ToString());
                 await Task.Delay(1500);
-                if (OperatingSystem.IsWindows() && o.FixtureUsage != null &&
+                if (!o.UpdateProbe && OperatingSystem.IsWindows() && o.FixtureUsage != null &&
                     Environment.GetEnvironmentVariable("LIMITS_SELFTEST_PLACEMENT_PROBE") == "1")
                 {
                     File.WriteAllText(Path.Combine(o.SelfTestDir, "position.txt"), app.Card.Position.ToString());
@@ -246,7 +247,7 @@ namespace DesktopWidgets.Limits.App
                 var tray = app.Tray;
                 Check("tray_created", tray != null && tray.IsVisible && tray.Menu != null && tray.Menu.Items.Count >= 4,
                     new Dictionary<string, object> { { "menu_items", tray?.Menu?.Items.Count }, { "tooltip", tray?.ToolTipText } });
-                if (OperatingSystem.IsWindows() && o.FixtureUsage != null)
+                if (OperatingSystem.IsWindows() && o.FixtureUsage != null && !o.UpdateProbe)
                     await CheckWindowsLifecycle(app, o, Check);
                 app.ToggleCard(); bool hidden = !card.IsVisible; app.ToggleCard();
                 Check("tray_toggle_card", hidden && card.IsVisible, null);
@@ -262,7 +263,7 @@ namespace DesktopWidgets.Limits.App
                 }
 
                 await Task.Delay(500);
-                if (OperatingSystem.IsWindows() && o.FixtureUsage != null)
+                if (!o.UpdateProbe && OperatingSystem.IsWindows() && o.FixtureUsage != null)
                 {
                     var replay = await CheckWindowsTrayPointer(app, false);
                     Check("windows_tray_replay", replay.Status == "passed", replay.Detail);
@@ -278,7 +279,7 @@ namespace DesktopWidgets.Limits.App
                         if (hover.Status != "skipped") Check("windows_tray_pointer", hover.Status == "passed", hover.Detail);
                     }
                 }
-                if (OperatingSystem.IsWindows() && o.FixtureUsage != null &&
+                if (!o.UpdateProbe && OperatingSystem.IsWindows() && o.FixtureUsage != null &&
                     Environment.GetEnvironmentVariable("LIMITS_SELFTEST_MENU_ESCAPE") == "1")
                     await CheckNativeMenus(app, Check);
 
