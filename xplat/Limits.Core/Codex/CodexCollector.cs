@@ -43,6 +43,8 @@ namespace DesktopWidgets.Limits.Core.Codex
                 SetStatus(snapshot, SvcStatus.Error, "ошибка опроса", "Не удалось запустить или опросить Codex CLI.");
             }
 
+            if (snapshot.Status == SvcStatus.Error && !snapshot.ForgetLastGood && snapshot.AccountScope != null &&
+                snapshot.AccountScope == previous?.AccountScope) snapshot.Activity ??= previous.Activity?.AsStale();
             if (!snapshot.LastAttemptAt.HasValue) CompleteQuotaAttempt(snapshot);
             return snapshot;
         }
@@ -65,7 +67,6 @@ namespace DesktopWidgets.Limits.Core.Codex
             string exe = runner.Resolve(service.Command, "codex");
             if (exe == null)
             {
-                snapshot.ForgetLastGood = true;
                 SetStatus(snapshot, SvcStatus.NoData, "нет CLI", "Codex CLI не найден.");
                 return;
             }
@@ -103,7 +104,7 @@ namespace DesktopWidgets.Limits.Core.Codex
                     snapshot.ActionId = "codex-login";
                     snapshot.ActionLabel = "Войти в Codex";
                     snapshot.Attention = true;
-                    SetStatus(snapshot, SvcStatus.NoData, "нужен вход", "Для подписочных лимитов войдите в Codex через ChatGPT.");
+                    SetStatus(snapshot, SvcStatus.Error, "нужен вход", "Для подписочных лимитов войдите в Codex через ChatGPT.");
                 }
                 else
                     SetStatus(snapshot, SvcStatus.Error, "вход не проверен", "Codex CLI не подтвердил состояние входа.");
@@ -130,7 +131,7 @@ namespace DesktopWidgets.Limits.Core.Codex
             var limits = CodexUsage.Parse(usage, utcNow());
             if (limits.Windows.Count == 0)
             {
-                SetStatus(snapshot, SvcStatus.NoData, "нет окон", "Codex не вернул окон лимитов для текущей подписки.");
+                SetStatus(snapshot, SvcStatus.Error, "нет окон", "Codex не вернул окон лимитов для текущей подписки.");
             }
             else
             {
@@ -158,7 +159,7 @@ namespace DesktopWidgets.Limits.Core.Codex
                 if (samples.Count > 3000) samples.RemoveRange(0, samples.Count - 3000);
                 snapshot.CreditHistory = samples;
                 return samples;
-            }, false, true);
+            }, true, false);
             snapshot.AutoPlan = limits.Plan;
             if (limits.Plan != null) snapshot.AutoPlanSource = CodexUsage.PlanSource;
             PlanResolver.Apply(snapshot, service);

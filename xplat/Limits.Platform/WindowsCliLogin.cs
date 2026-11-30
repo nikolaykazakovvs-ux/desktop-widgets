@@ -28,9 +28,15 @@ namespace DesktopWidgets.Limits.Platform
                     if (key.StartsWith("CLAUDE", StringComparison.OrdinalIgnoreCase) || key.StartsWith("ANTHROPIC", StringComparison.OrdinalIgnoreCase))
                         start.Environment.Remove(key);
             SetCommand(start, absoluteExecutable, arguments);
-            using var process = Process.Start(start) ?? throw new InvalidOperationException("Не удалось открыть CLI.");
+            using var process = StartConsole(start) ?? throw new InvalidOperationException("Не удалось открыть CLI.");
             await process.WaitForExitAsync().ConfigureAwait(false);
             return process.ExitCode;
+        }
+
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        internal static Process StartConsole(ProcessStartInfo start)
+        {
+            lock (WindowsJobLaunch.InheritanceGate) return Process.Start(start);
         }
 
         internal static void SetCommand(ProcessStartInfo start, string executable, IReadOnlyList<string> arguments)

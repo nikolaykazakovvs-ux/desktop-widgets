@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -16,16 +17,23 @@ namespace DesktopWidgets.Limits.Platform
     // Главное отличие macOS: приложение, запущенное из Finder/Dock/автозапуска, получает урезанный PATH (/usr/bin:/bin:/usr/sbin:/sbin),
     // поэтому claude из ~/.local/bin или Homebrew без дополнительных каталогов не находится. Те же каталоги добавляются
     // в PATH дочернего процесса — CLI на Node (#!/usr/bin/env node) иначе не запустится.
-    public sealed class ProcessRunner : IProcessRunner
+    public sealed class ProcessRunner : IProcessRunner, IDisposable
     {
         static readonly string[] WindowsExts = { ".exe", ".cmd", ".bat" };
         static readonly TimeSpan MissRetry = TimeSpan.FromMinutes(5);
         readonly object gate = new object();
-        readonly Dictionary<string, (string Path, DateTime At)> resolved = new Dictionary<string, (string, DateTime)>(StringComparer.Ordinal);
+        readonly Dictionary<string, (string Path, DateTime At, string SearchPath)> resolved = new Dictionary<string, (string, DateTime, string)>(StringComparer.Ordinal);
         readonly ILog log;
         bool warnedMaxProcesses;
 
-        public ProcessRunner(ILog log) { this.log = log; }
+        readonly Func<EnvironmentVariableTarget, string> readPath;
+        public ProcessRunner(ILog log) : this(log, ReadPath) { }
+        internal ProcessRunner(ILog log, Func<EnvironmentVariableTarget, string> readPath)
+        {
+            this.log = log;
+            this.readPath = readPath;
+        }
+        static string ReadPath(EnvironmentVariableTarget target) => Environment.GetEnvironmentVariable("PATH", target);
 
         public int Searches { get; private set; }
 
@@ -45,15 +53,46 @@ namespace DesktopWidgets.Limits.Platform
                 Path.Combine(Os.Home, ".bun", "bin"),
                 Path.Combine(Os.Home, ".volta", "bin"),
                 "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"
-            };
+            }.Concat(ManagerDirectories(Os.Home)).ToArray();
         }
 
-        public static List<string> SearchDirectories()
+        internal static IEnumerable<string> ManagerDirectories(string home)
+        {
+            yield return Path.Combine(home, ".asdf", "shims");
+            yield return Path.Combine(home, ".local", "share", "mise", "shims");
+            yield return Path.Combine(home, "Library", "pnpm");
+            foreach (var root in new[] { Path.Combine(home, ".nvm", "versions", "node"),
+                Path.Combine(home, "Library", "Application Support", "fnm", "node-versions"),
+                Path.Combine(home, ".local", "share", "fnm", "node-versions") })
+            {
+                DirectoryInfo[] versions;
+                try { versions = new DirectoryInfo(root).GetDirectories("v*"); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+                foreach (var version in versions.Where(v => Version.TryParse(v.Name[1..], out _)).OrderByDescending(v => Version.Parse(v.Name[1..])))
+                    yield return root.EndsWith("node-versions", StringComparison.Ordinal)
+                        ? Path.Combine(version.FullName, "installation", "bin") : Path.Combine(version.FullName, "bin");
+            }
+        }
+
+        internal static IEnumerable<string> PathValues(Func<EnvironmentVariableTarget, string> read, bool windows)
+        {
+            yield return read(EnvironmentVariableTarget.Process) ?? "";
+            if (windows)
+            {
+                yield return read(EnvironmentVariableTarget.Machine) ?? "";
+                yield return read(EnvironmentVariableTarget.User) ?? "";
+            }
+        }
+
+        public static List<string> SearchDirectories() => SearchDirectories(ReadPath);
+
+        static List<string> SearchDirectories(Func<EnvironmentVariableTarget, string> readPath)
         {
             var dirs = new List<string>();
-            foreach (var d in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator).Concat(ExtraDirectories()))
+            foreach (var d in PathValues(readPath, OperatingSystem.IsWindows())
+                .SelectMany(value => value.Split(Path.PathSeparator)).Concat(ExtraDirectories()))
             {
-                string t = d.Trim().Trim('"');
+                string t = Environment.ExpandEnvironmentVariables(d.Trim().Trim('"'));
                 if (t.Length > 0 && Path.IsPathRooted(t) && !dirs.Contains(t)) dirs.Add(t);
             }
             return dirs;
@@ -83,14 +122,20 @@ namespace DesktopWidgets.Limits.Platform
             }
             lock (gate)
             {
+                List<string> directories = null;
                 if (resolved.TryGetValue(name, out var hit))
                 {
                     if (hit.Path != null && IsExecutable(hit.Path)) return hit.Path;
-                    if (hit.Path == null && DateTime.UtcNow - hit.At < MissRetry) return null;
+                    if (hit.Path == null && DateTime.UtcNow - hit.At < MissRetry)
+                    {
+                        directories = SearchDirectories(readPath);
+                        if (string.Join(Path.PathSeparator, directories) == hit.SearchPath) return null;
+                    }
                 }
                 Searches++;
                 string found = null;
-                foreach (var dir in SearchDirectories())
+                directories ??= SearchDirectories(readPath);
+                foreach (var dir in directories)
                 {
                     var names = OperatingSystem.IsWindows() ? WindowsExts.Select(e => name + e) : new[] { name };
                     found = names.Select(n => Path.Combine(dir, n)).FirstOrDefault(IsExecutable);
@@ -104,7 +149,7 @@ namespace DesktopWidgets.Limits.Platform
                 }
                 if (OperatingSystem.IsWindows() && name == "codex")
                     found = WindowsCodex(found);
-                resolved[name] = (found, DateTime.UtcNow);
+                resolved[name] = (found, DateTime.UtcNow, found == null ? string.Join(Path.PathSeparator, directories) : null);
                 return found;
             }
         }
@@ -134,7 +179,7 @@ namespace DesktopWidgets.Limits.Platform
             catch (UnauthorizedAccessException) { return null; }
         }
 
-        ProcessStartInfo StartInfo(CliRequest req, bool stdin)
+        internal ProcessStartInfo StartInfo(CliRequest req, bool stdin)
         {
             var psi = new ProcessStartInfo(req.Exe)
             {
@@ -144,13 +189,36 @@ namespace DesktopWidgets.Limits.Platform
                 WorkingDirectory = req.WorkingDirectory ?? Os.Home
             };
             if (OperatingSystem.IsWindows()) WindowsCliLogin.SetCommand(psi, req.Exe, req.Args);
+            else if (req.StopOnParentExit)
+            {
+                // bash monitor mode gives the server a dedicated process group. A separate
+                // reader receives EOF even on SIGKILL of the widget and terminates that group.
+                psi.FileName = "/bin/bash";
+                psi.ArgumentList.Add("-c");
+                psi.ArgumentList.Add("""
+                    set -m
+                    "$@" </dev/null &
+                    server=$!
+                    { while IFS= read -r line; do :; done; kill -KILL -- "-$server" 2>/dev/null; } <&0 &
+                    watcher=$!
+                    wait "$server"
+                    status=$?
+                    kill -KILL -- "-$server" 2>/dev/null
+                    kill -KILL -- "-$watcher" 2>/dev/null
+                    wait "$watcher" 2>/dev/null
+                    exit "$status"
+                    """);
+                psi.ArgumentList.Add("widget-server");
+                psi.ArgumentList.Add(req.Exe);
+                foreach (var arg in req.Args) psi.ArgumentList.Add(arg);
+            }
             else foreach (var a in req.Args) psi.ArgumentList.Add(a);
             foreach (var k in psi.Environment.Keys.ToArray())
                 if (req.DropEnvPrefixes.Any(p => k.StartsWith(p, StringComparison.OrdinalIgnoreCase))) psi.Environment.Remove(k);
             if (!OperatingSystem.IsWindows() && !psi.Environment.ContainsKey("USER"))
                 psi.Environment["USER"] = Environment.UserName;
             var path = new List<string> { Path.GetDirectoryName(req.Exe) };
-            path.AddRange(SearchDirectories());
+            path.AddRange(SearchDirectories(readPath));
             psi.Environment["PATH"] = string.Join(Path.PathSeparator, path.Distinct());
             psi.Environment["NO_COLOR"] = "1";
             if (!OperatingSystem.IsWindows() && req.MaxProcesses > 0 && !warnedMaxProcesses)
@@ -161,55 +229,125 @@ namespace DesktopWidgets.Limits.Platform
             return psi;
         }
 
-        Process StartProcess(CliRequest req, bool stdin, out SafeFileHandle job)
+        readonly HashSet<Child> children = new();
+        bool disposed;
+
+        sealed class Child(ProcessRunner owner, Process process, SafeFileHandle job, StreamWriter input,
+            StreamReader output, StreamReader error) : IDisposable
+        {
+            public Process Process => process;
+            public StreamWriter Input => input;
+            public StreamReader Output => output;
+            public StreamReader Error => error;
+            public void Stop()
+            {
+                job?.Dispose();
+                KillTree(process);
+            }
+            public void Dispose()
+            {
+                lock (owner.gate)
+                {
+                    if (!owner.children.Remove(this)) return;
+                    Stop();
+                }
+                try { input?.Dispose(); } catch (IOException) { }
+                output.Dispose();
+                error.Dispose();
+                process.Dispose();
+            }
+        }
+
+        Child StartProcess(CliRequest req, bool stdin)
         {
             var info = StartInfo(req, stdin);
-            job = WindowsProcessJob.Create(req.MaxProcesses);
-            Process p = null;
-            try
+            lock (gate)
             {
-                p = Process.Start(info) ?? throw new IOException("Не удалось запустить CLI.");
-                WindowsProcessJob.Assign(job, p);
-                return p;
+                ObjectDisposedException.ThrowIf(disposed, this);
+                Child child;
+                if (OperatingSystem.IsWindows())
+                {
+                    var job = WindowsProcessJob.Create(req.MaxProcesses);
+                    AnonymousPipeServerStream input = null, output = null, error = null;
+                    Process process = null;
+                    try
+                    {
+                        lock (WindowsJobLaunch.InheritanceGate)
+                        {
+                            try
+                            {
+                                input = new(PipeDirection.Out, HandleInheritability.Inheritable);
+                                output = new(PipeDirection.In, HandleInheritability.Inheritable);
+                                error = new(PipeDirection.In, HandleInheritability.Inheritable);
+                                process = WindowsJobLaunch.Start(info, job, input, output, error);
+                            }
+                            finally
+                            {
+                                input?.DisposeLocalCopyOfClientHandle();
+                                output?.DisposeLocalCopyOfClientHandle();
+                                error?.DisposeLocalCopyOfClientHandle();
+                            }
+                        }
+                        if (!stdin) input.Dispose();
+                        child = new(this, process, job, stdin ? new StreamWriter(input, new UTF8Encoding(false)) : null,
+                            new StreamReader(output, Encoding.UTF8), new StreamReader(error, Encoding.UTF8));
+                    }
+                    catch
+                    {
+                        job.Dispose();
+                        process?.Dispose();
+                        input?.Dispose();
+                        output?.Dispose();
+                        error?.Dispose();
+                        throw;
+                    }
+                }
+                else
+                {
+                    var process = Process.Start(info) ?? throw new IOException("Не удалось запустить CLI.");
+                    child = new(this, process, null, stdin ? process.StandardInput : null, process.StandardOutput, process.StandardError);
+                }
+                children.Add(child);
+                return child;
             }
-            catch
+        }
+
+        public void Dispose()
+        {
+            lock (gate)
             {
-                if (p != null) { KillTree(p); p.Dispose(); }
-                job?.Dispose();
-                throw;
+                disposed = true;
+                foreach (var child in children) child.Stop();
             }
         }
 
         public CliResult Run(CliRequest req)
         {
             var res = new CliResult();
-            Process p;
-            SafeFileHandle job;
-            try { p = StartProcess(req, false, out job); }
+            Child child;
+            try { child = StartProcess(req, false); }
             catch (Exception ex) { res.StartError = ex.Message; return res; }
-            using (job)
-            using (p)
+            using (child)
             {
-                var stdout = p.StandardOutput.ReadToEndAsync();
-                var stderr = p.StandardError.ReadToEndAsync();
-                if (!p.WaitForExit(req.TimeoutMs))
+                var stdout = child.Output.ReadToEndAsync();
+                var stderr = child.Error.ReadToEndAsync();
+                if (!child.Process.WaitForExit(req.TimeoutMs))
                 {
                     res.TimedOut = true;
-                    KillTree(p);
+                    child.Stop();
                 }
-                else p.WaitForExit();
                 try { if (stdout.Wait(2000)) res.StdOut = stdout.Result; } catch { }
                 try { if (stderr.Wait(2000)) res.StdErr = stderr.Result; } catch { }
-                if (!res.TimedOut) res.ExitCode = p.ExitCode;
+                if (!res.TimedOut) res.ExitCode = child.Process.ExitCode;
             }
             return res;
         }
 
         public ICliSession Start(CliRequest req)
         {
-            var process = StartProcess(req, true, out var job);
-            try { return new Session(process, req.TerminateOnDispose, job); }
-            catch { KillTree(process); process.Dispose(); job?.Dispose(); throw; }
+            var child = StartProcess(req, true);
+            try { return new Session(child, req); }
+            catch { child.Dispose(); throw; }
         }
 
         public static void KillTree(Process p)
@@ -220,30 +358,46 @@ namespace DesktopWidgets.Limits.Platform
 
         sealed class Session : ICliSession
         {
-            readonly Process p;
+            readonly Child child;
+            Process p => child.Process;
+            public bool IsAlive => !p.HasExited;
             readonly bool terminateOnDispose;
-            readonly SafeFileHandle job;
             readonly BlockingCollection<string> lines = new BlockingCollection<string>();
             readonly System.Threading.Tasks.Task<string> stderr;
 
-            public Session(Process p, bool terminateOnDispose, SafeFileHandle job)
+            public Session(Child child, CliRequest request)
             {
-                this.p = p;
-                this.terminateOnDispose = terminateOnDispose;
-                this.job = job;
-                stderr = p.StandardError.ReadToEndAsync();
+                this.child = child;
+                terminateOnDispose = request.TerminateOnDispose;
+                stderr = request.ReadOnlyStartupLine ? DrainServerErrors(child.Error) : child.Error.ReadToEndAsync();
                 new Thread(() =>
                 {
-                    try { string l; while ((l = p.StandardOutput.ReadLine()) != null) lines.Add(l); }
+                    try
+                    {
+                        if (request.ReadOnlyStartupLine)
+                        {
+                            if (child.Output.ReadLine() is string startup) lines.Add(startup);
+                            child.Output.BaseStream.CopyTo(Stream.Null);
+                        }
+                        else
+                            while (child.Output.ReadLine() is string line) lines.Add(line);
+                    }
                     catch { }
                     finally { lines.CompleteAdding(); }
                 }) { IsBackground = true, Name = "cli-stdout" }.Start();
             }
 
+            static async System.Threading.Tasks.Task<string> DrainServerErrors(StreamReader reader)
+            {
+                try { await reader.BaseStream.CopyToAsync(Stream.Null).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
+                return null;
+            }
+
             public void WriteLine(string line)
             {
-                p.StandardInput.WriteLine(line);
-                p.StandardInput.Flush();
+                child.Input.WriteLine(line);
+                child.Input.Flush();
             }
 
             public string ReadLine(int timeoutMs, out bool timedOut)
@@ -257,7 +411,7 @@ namespace DesktopWidgets.Limits.Platform
             // Только на пути ошибки: закрыть stdin, дождаться выхода (или завершить дерево) и взять первую строку stderr.
             public string StdErrHint()
             {
-                try { p.StandardInput.Close(); } catch { }
+                try { child.Input.Close(); } catch { }
                 try { if (!p.WaitForExit(3000)) KillTree(p); } catch { }
                 try { return stderr.Wait(500) ? Text.FirstLine(stderr.Result) : null; }
                 catch { return null; }
@@ -265,11 +419,10 @@ namespace DesktopWidgets.Limits.Platform
 
             public void Dispose()
             {
-                if (terminateOnDispose) KillTree(p);
-                try { p.StandardInput.Close(); } catch { }
+                if (terminateOnDispose) child.Stop();
+                try { child.Input.Close(); } catch { }
                 try { if (!p.WaitForExit(3000)) KillTree(p); } catch { }
-                p.Dispose();
-                job?.Dispose();
+                child.Dispose();
             }
         }
     }

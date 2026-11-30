@@ -34,12 +34,15 @@ namespace DesktopWidgets.Limits.Core
         public int MaxProcesses;                       // 0 — без лимита
         public string WorkingDirectory;
         public bool TerminateOnDispose;
+        public bool StopOnParentExit;
+        public bool ReadOnlyStartupLine; // Long-lived server: drain subsequent stdout and stderr without retaining logs.
         public IReadOnlyList<string> DropEnvPrefixes = Array.Empty<string>();   // напр. CLAUDE, ANTHROPIC
     }
 
     // Диалог по stdin/stdout построчно (stream-json): ядро пишет запрос и читает ответы до своего условия.
     public interface ICliSession : IDisposable
     {
+        bool IsAlive => true;
         void WriteLine(string line);
         // null — поток закрыт или истёк срок; timedOut различает эти случаи.
         string ReadLine(int timeoutMs, out bool timedOut);

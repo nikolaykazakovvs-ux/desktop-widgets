@@ -13,8 +13,7 @@ namespace DesktopWidgets.Limits.App
     {
         public string ConfigPath { get; }
         IDictionary<string, object> previousDraft;
-        readonly bool readable;
-        readonly bool legacyDefaults;
+        bool legacyDefaults, needsInitialRead;
         IDictionary<string, object> values;
         public int? Left, Top;
         public bool Topmost = true, Locked, Hidden, Compact;
@@ -32,11 +31,19 @@ namespace DesktopWidgets.Limits.App
             if (OperatingSystem.IsWindows()) Directory.CreateDirectory(directory);
             else Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             ConfigPath = Path.GetFullPath(Path.Combine(directory, "state.json"));
+            foreach (var name in new[] { "state.json", "last-good-codex.json", "last-good-kimi.json" })
+                DesktopWidgets.Limits.Platform.PrivateFile.CleanTemps(directory, name, TimeSpan.FromDays(1));
             bool existing = File.Exists(ConfigPath);
-            values = ReadDocument(ConfigPath);
-            readable = values != null;
+            values = ReadDocument(ConfigPath, quarantineInvalid: true);
+            needsInitialRead = values == null;
+            Load(values, existing && File.Exists(ConfigPath));
+        }
+
+        void Load(IDictionary<string, object> document, bool existing)
+        {
+            values = document;
             values ??= new Dictionary<string, object>();
-            legacyDefaults = existing && readable && Json.Get(values, "providerDefaults") as string != "opt-in";
+            legacyDefaults = existing && document != null && Json.Get(values, "providerDefaults") as string != "opt-in";
             Left = (int?)Json.Num(Json.Get(values, "left"));
             Top = (int?)Json.Num(Json.Get(values, "top"));
             Topmost = Json.Bool(Json.Get(values, "topmost")) ?? true;
@@ -184,16 +191,29 @@ namespace DesktopWidgets.Limits.App
 
         bool Write(IDictionary<string, object> document)
         {
-            if (!readable) return false;
+            if (ConfigPath == null) return false;
             string tmp = ConfigPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 // An editor can change state.json while the widget runs. Write only fields changed by this session.
                 var latest = ReadDocument(ConfigPath);
                 if (latest == null) return false;
+                if (needsInitialRead)
+                {
+                    // The UI draft (including automatic placement) was built from fallback values.
+                    // Recover the original baseline before accepting any subsequent edit.
+                    Load(latest, File.Exists(ConfigPath));
+                    needsInitialRead = false;
+                    return false;
+                }
                 var output = File.Exists(ConfigPath) ? MergeChanges(previousDraft, document, latest) : document;
-                using (var writer = new StreamWriter(DesktopWidgets.Limits.Platform.PrivateFile.CreateNew(tmp)))
+                using (var stream = DesktopWidgets.Limits.Platform.PrivateFile.CreateNew(tmp))
+                {
+                    using var writer = new StreamWriter(stream, leaveOpen: true);
                     writer.Write(Json.Serialize(output, true));
+                    writer.Flush();
+                    stream.Flush(flushToDisk: true);
+                }
                 File.Move(tmp, ConfigPath, true);
                 previousDraft = document;
                 values = document;
@@ -229,9 +249,16 @@ namespace DesktopWidgets.Limits.App
         static Dictionary<string, object> Copy(IDictionary<string, object> source) => source == null
             ? new Dictionary<string, object>(StringComparer.Ordinal) : new Dictionary<string, object>(source, StringComparer.Ordinal);
 
-        static IDictionary<string, object> ReadDocument(string path)
+        static IDictionary<string, object> ReadDocument(string path, bool quarantineInvalid = false)
         {
-            try { return Json.Obj(Json.TryParse(File.ReadAllText(path))); }
+            try
+            {
+                var document = Json.Obj(Json.TryParse(File.ReadAllText(path)));
+                // A running editor may still be writing the document. Retry on the next save.
+                if (document != null || !quarantineInvalid) return document;
+                File.Move(path, path + ".corrupt-" + Guid.NewGuid().ToString("N"));
+                return new Dictionary<string, object>(StringComparer.Ordinal);
+            }
             catch (FileNotFoundException) { return new Dictionary<string, object>(StringComparer.Ordinal); }
             catch (IOException) { return null; }
             catch (UnauthorizedAccessException) { return null; }

@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
-using System.Linq;
+using System.Diagnostics;
+using System.Threading.Tasks;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Threading;
@@ -22,17 +22,71 @@ namespace DesktopWidgets.Limits.Core.Kimi
         readonly Func<DateTime> utcNow;
         readonly HttpClient http;
         readonly object gate = new object();
-        (ICliSession Session, CancellationTokenSource Budget)? active;
+        sealed class Server(string executable, DirectoryInfo directory, ICliSession session)
+        {
+            public readonly string Executable = executable;
+            public readonly DirectoryInfo Directory = directory;
+            public readonly ICliSession Session = session;
+            public readonly CancellationTokenSource Lifetime = new();
+            public Uri Origin;
+            public string Token;
+        }
+        Server active;
+        readonly object poll = new();
         bool disposed;
+        Task cleanup = Task.CompletedTask;
+        readonly string workspaceRoot;
 
-        public KimiCollector(IProcessRunner runner, ILog log, Func<DateTime> utcNow = null)
-            : this(runner, log, Loopback, utcNow) { }
+        DirectoryInfo CreateWorkspace()
+        {
+            if (workspaceRoot == null) return Directory.CreateTempSubdirectory("limits-kimi-");
+            using var owner = Process.GetCurrentProcess();
+            string name = $"limits-kimi-{owner.Id}-{owner.StartTime.ToUniversalTime().Ticks}-{Guid.NewGuid():N}";
+            string path = Path.Combine(workspaceRoot, name);
+            return OperatingSystem.IsWindows() ? Directory.CreateDirectory(path) :
+                Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
 
-        internal KimiCollector(IProcessRunner runner, ILog log, HttpClient http, Func<DateTime> utcNow)
+        void RecoverWorkspaces()
+        {
+            // Only scan this configuration's namespace. Old unmarked system temp directories
+            // cannot be safely attributed to this widget.
+            foreach (var dir in new DirectoryInfo(workspaceRoot).EnumerateDirectories("limits-kimi-*"))
+            {
+                var parts = dir.Name.Split('-');
+                if (parts.Length != 5 || !int.TryParse(parts[2], out int pid) || pid <= 0 ||
+                    !long.TryParse(parts[3], out long birth) || birth <= 0 || !Guid.TryParseExact(parts[4], "N", out _)) continue;
+                try
+                {
+                    if ((dir.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    try
+                    {
+                        using var owner = Process.GetProcessById(pid);
+                        if (owner.StartTime.ToUniversalTime().Ticks - birth < TimeSpan.TicksPerMinute) continue;
+                    }
+                    catch (ArgumentException) { } // owner exited
+                    DeleteDirectory(dir);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                { log.Write("kimi: " + ex.GetType().Name); }
+            }
+        }
+
+        public KimiCollector(IProcessRunner runner, ILog log, Func<DateTime> utcNow = null, string workspaceRoot = null)
+            : this(runner, log, Loopback, utcNow, workspaceRoot) { }
+
+        internal KimiCollector(IProcessRunner runner, ILog log, HttpClient http, Func<DateTime> utcNow, string workspaceRoot = null)
         {
             this.runner = runner;
             this.log = log;
             this.http = http;
+            this.workspaceRoot = workspaceRoot;
+            if (workspaceRoot != null)
+            {
+                try { RecoverWorkspaces(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                { log.Write("kimi: " + ex.GetType().Name); }
+            }
             this.utcNow = utcNow ?? (() => DateTime.UtcNow);
         }
 
@@ -47,7 +101,7 @@ namespace DesktopWidgets.Limits.Core.Kimi
                 Source = "Kimi Code Web → " + KimiUsage.UsagePath
             };
             PlanResolver.Apply(snapshot, service);
-            try { CollectLimits(service, snapshot, publishQuota); }
+            try { lock (poll) CollectLimits(service, snapshot, publishQuota); }
             catch (OperationCanceledException)
             {
                 SetStatus(snapshot, SvcStatus.Error, "тайм-аут", "Kimi Code не вернул лимиты вовремя.");
@@ -77,56 +131,78 @@ namespace DesktopWidgets.Limits.Core.Kimi
         {
             if (!service.StartServer)
             {
+                ResetServer();
                 SetStatus(snapshot, SvcStatus.NoData, "сервер отключён", "Запуск локального сервера Kimi Code отключён в настройках.");
                 return;
             }
             string exe = runner.Resolve(service.Command, "kimi");
             if (exe == null)
             {
+                ResetServer();
                 snapshot.ForgetLastGood = true;
                 SetStatus(snapshot, SvcStatus.NoData, "нет CLI", "Kimi Code CLI не найден.");
                 return;
             }
 
             int timeoutMs = (int)Math.Clamp((long)service.TimeoutSeconds * 1000, 1000, int.MaxValue);
-            using var budget = new CancellationTokenSource(timeoutMs);
-            var elapsed = Stopwatch.StartNew();
-            var directory = Directory.CreateTempSubdirectory("limits-kimi-");
-            ICliSession session = null;
+            int startupMs = Math.Max(45000, timeoutMs);
+            Server server;
+            CancellationToken lifetime;
+            Server stale = null;
+            lock (gate)
+            {
+                if (active != null && (active.Executable != exe || !active.Session.IsAlive))
+                { stale = active; active = null; }
+            }
+            if (stale != null) Release(stale);
+            lock (gate)
+            {
+                if (disposed) throw new OperationCanceledException();
+                if (active == null)
+                {
+                    var directory = CreateWorkspace();
+                    try
+                    {
+                        active = new Server(exe, directory, runner.Start(new CliRequest
+                        {
+                            Exe = exe, Args = new[] { "web", "--json", "--host", "127.0.0.1", "--port", "0" },
+                            WorkingDirectory = directory.FullName, TerminateOnDispose = true, TimeoutMs = startupMs,
+                            ReadOnlyStartupLine = true, StopOnParentExit = true
+                        }));
+                    }
+                    catch { DeleteDirectory(directory); throw; }
+                }
+                server = active;
+                lifetime = server.Lifetime.Token;
+            }
             try
             {
-                lock (gate)
+                if (server.Origin == null)
                 {
-                    if (disposed || active.HasValue) return;
-                    session = runner.Start(new CliRequest
+                    string line = server.Session.ReadLine(startupMs, out bool timedOut);
+                    if (timedOut) throw new OperationCanceledException();
+                    if (!TryReadEndpoint(Json.TryParse(line), out server.Origin, out server.Token))
                     {
-                        Exe = exe, Args = new[] { "web", "--json", "--host", "127.0.0.1", "--port", "0" },
-                        WorkingDirectory = directory.FullName, TerminateOnDispose = true, TimeoutMs = timeoutMs
-                    });
-                    active = (session, budget);
+                        Stop(server);
+                        SetStatus(snapshot, SvcStatus.Error, "сервер недоступен", "Kimi Code не запустил локальный сервер в режиме web --json.");
+                        return;
+                    }
                 }
-
-                int left = (int)Math.Max(0, timeoutMs - elapsed.ElapsedMilliseconds);
-                string line = session.ReadLine(left, out bool timedOut);
-                if (timedOut) throw new OperationCanceledException();
-                var ready = Json.TryParse(line);
-                if (!TryReadEndpoint(ready, out Uri origin, out string token))
-                {
-                    SetStatus(snapshot, SvcStatus.Error, "сервер недоступен", "Kimi Code не запустил локальный сервер в режиме web --json.");
-                    return;
-                }
-                ReadUsage(origin, token, budget.Token, snapshot, service, publishQuota);
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+                budget.CancelAfter(timeoutMs);
+                ReadUsage(server.Origin, server.Token, budget.Token, snapshot, service, publishQuota);
             }
-            finally
+            catch
             {
-                lock (gate)
-                {
-                    if (active.HasValue && active.Value.Session == session) StopActive();
-                }
-                try { directory.Delete(recursive: true); }
-                catch (IOException) { log.Write("kimi: временный каталог занят"); }
-                catch (UnauthorizedAccessException) { log.Write("kimi: не удалось удалить временный каталог"); }
+                Stop(server);
+                throw;
             }
+        }
+
+        void Stop(Server server)
+        {
+            lock (gate) { if (active != server) return; active = null; }
+            Release(server);
         }
 
         static bool TryReadEndpoint(object ready, out Uri origin, out string token)
@@ -146,7 +222,7 @@ namespace DesktopWidgets.Limits.Core.Kimi
             catch (HttpRequestException)
             {
                 SetStatus(snapshot, SvcStatus.Error, "лимиты недоступны", "Kimi Code не вернул данные о лимитах.");
-                ReadUserInfo(origin, token, budget, snapshot, service);
+                ResetServer();
                 return;
             }
             DateTime observed = utcNow();
@@ -159,7 +235,7 @@ namespace DesktopWidgets.Limits.Core.Kimi
                 snapshot.ActionId = "kimi-login";
                 snapshot.ActionLabel = "Войти в Kimi Code";
                 snapshot.Attention = true;
-                SetStatus(snapshot, SvcStatus.NoData, "нет входа в CLI",
+                SetStatus(snapshot, SvcStatus.Error, "нет входа в CLI",
                     "Для чтения квот нужен вход в Kimi Code CLI. Вход в приложение Kimi проверяется отдельно.");
                 return;
             }
@@ -220,8 +296,11 @@ namespace DesktopWidgets.Limits.Core.Kimi
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             using var response = http.Send(request, budget);
             if (path == KimiUsage.UsagePath && !response.IsSuccessStatusCode)
+            {
+                ResetServer();
                 return new Dictionary<string, object> { ["data"] = new Dictionary<string, object>
                     { ["kind"] = "error", ["status"] = (int)response.StatusCode } };
+            }
             if (!response.IsSuccessStatusCode) return null;
             return Json.TryParse(response.Content.ReadAsStringAsync(budget).GetAwaiter().GetResult());
         }
@@ -241,8 +320,7 @@ namespace DesktopWidgets.Limits.Core.Kimi
         static void AddBooster(ServiceSnapshot snapshot, KimiBooster booster)
         {
             if (booster == null || !double.IsFinite(booster.LeftCents) || !double.IsFinite(booster.TotalCents)
-                || booster.LeftCents < 0 || booster.TotalCents < 0 || booster.Currency.Length != 3
-                || !booster.Currency.All(c => c is >= 'A' and <= 'Z')) return;
+                || booster.LeftCents < 1 || booster.TotalCents <= 0) return;
             snapshot.Extras.Add(KimiCardDetails.BoosterItem(booster));
         }
 
@@ -253,12 +331,46 @@ namespace DesktopWidgets.Limits.Core.Kimi
             snapshot.Message = message;
         }
 
-        void StopActive()
+        void Release(Server owned)
         {
-            var owned = active.Value;
-            active = null;
-            owned.Budget.Cancel();
-            owned.Session.Dispose();
+            owned.Lifetime.Cancel();
+            try { owned.Session.Dispose(); }
+            finally { owned.Lifetime.Dispose(); DeleteDirectory(owned.Directory); }
+        }
+
+        void DeleteDirectory(DirectoryInfo directory)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try { directory.Delete(true); return; }
+                catch (DirectoryNotFoundException) { return; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    if (attempt == 5) { log.Write("kimi: не удалось удалить временный каталог"); return; }
+                    Thread.Sleep(50 << attempt);
+                }
+            }
+        }
+
+        void ResetServer()
+        {
+            Server owned;
+            lock (gate) { owned = active; active = null; }
+            if (owned != null) Release(owned);
+        }
+
+        // Settings are applied on the UI thread. Detach the exact instance now so a delayed
+        // cleanup cannot accidentally stop a new server after re-enabling the provider.
+        public void RetireServer()
+        {
+            lock (gate)
+            {
+                var owned = active;
+                if (owned == null) return;
+                active = null;
+                var release = Task.Run(() => Release(owned));
+                cleanup = cleanup.IsCompleted ? release : Task.WhenAll(cleanup, release);
+            }
         }
 
         public void Dispose()
@@ -266,8 +378,9 @@ namespace DesktopWidgets.Limits.Core.Kimi
             lock (gate)
             {
                 disposed = true;
-                if (active.HasValue) StopActive();
+                RetireServer();
             }
+            cleanup.GetAwaiter().GetResult();
         }
     }
 }

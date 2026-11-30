@@ -20,7 +20,7 @@ namespace DesktopWidgets.Limits.App
                 string Next() => i + 1 < args.Length ? args[++i] : throw new ArgumentException("value required: " + args[i]);
                 switch (args[i])
                 {
-                    case "--telemetry-dir": o.TelemetryDir = Path.GetFullPath(Next()); break;
+                    case "--telemetry-dir": o.TelemetryDir = DesktopWidgets.Limits.Platform.AppPaths.TelemetryArgument(Next()); break;
                     case "--import-wpf-settings": o.ImportWpfDirectory = Path.GetFullPath(Next()); break;
                     case "--config-dir": o.ConfigDir = Path.GetFullPath(Next()); break;
                     case "--selftest": o.SelfTestDir = Path.GetFullPath(Next()); break;

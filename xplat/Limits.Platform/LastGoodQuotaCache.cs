@@ -35,7 +35,7 @@ public sealed class LastGoodQuotaCache(string directory, ILog log)
             if (snap.Status == SvcStatus.Ok && !snap.ObservationTimeUnknown)
             {
                 var rows = snap.Bars.Where(b => b.Quota?.UsedPercent != null && b.Quota.MeasuredAt.HasValue &&
-                        b.Quota.MeasuredAt.Value <= snap.LastAttemptAt.Value)
+                        b.Quota.MeasuredAt.Value.ToUniversalTime() <= snap.LastAttemptAt.Value.ToUniversalTime())
                     .Take(32).Select(b => new Row(b.Chip, b.Label, b.Quota.PoolId, b.Quota.WindowId,
                         b.Quota.UsedPercent.Value, b.Quota.MeasuredAt.Value.ToUniversalTime(), b.Quota.ResetsAt)).ToArray();
                 double[][] samples = snap.Id == "codex" ? (snap.CreditHistory ?? ReadCodexCreditHistory(snap.AccountScope))?.ToArray() : null;

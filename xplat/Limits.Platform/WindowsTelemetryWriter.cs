@@ -12,8 +12,7 @@ using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
 
 // ВРЕМЕННАЯ КОПИЯ telemetry/publisher-shared/TelemetrySnapshotWriter.cs для .NET 10 (прототип Avalonia).
-// Отличия только в API: ACL-методы .NET Framework (Directory/File.GetAccessControl, new Mutex(..., security))
-// заменены на FileSystemAclExtensions и MutexAcl. При полном переносе — один общий файл с #if NETFRAMEWORK.
+// Совместимые имена мьютекса и файла блокировки обеспечивают единственного писателя с классическим виджетом.
 namespace DesktopWidgets.Limits.Platform.WindowsTelemetry
 {
     [SupportedOSPlatform("windows")]
@@ -43,13 +42,19 @@ namespace DesktopWidgets.Limits.Platform.WindowsTelemetry
         readonly int interval;
         Func<DateTime, string> pending;
         bool stopping;
-        volatile string lastError;
+        volatile string errorCode;
+        readonly Action<string> report;
+        string lastError
+        {
+            get => errorCode;
+            set { if (errorCode != value) { errorCode = value; report?.Invoke(value); } }
+        }
         long publishedCount;
         public string TargetPath { get; private set; }
         public string LastError { get { return lastError; } }
         public long PublishedCount { get { return Interlocked.Read(ref publishedCount); } }
 
-        public TelemetrySnapshotWriter(TelemetryWriterOptions options)
+        public TelemetrySnapshotWriter(TelemetryWriterOptions options, Action<string> report = null)
         {
             if (options == null) throw new ArgumentNullException("options");
             if (options.FileName != "hardware-snapshot.json" && options.FileName != "quotas-snapshot.json") throw new ArgumentException("file_name");
@@ -66,13 +71,14 @@ namespace DesktopWidgets.Limits.Platform.WindowsTelemetry
             {
                 string standardLive = Path.GetFullPath(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DesktopWidgets", "telemetry"));
                 string configuredLive = Environment.GetEnvironmentVariable("DESKTOP_WIDGETS_TELEMETRY_DIR");
-                var roots = new List<string> { standardLive, AppPaths.LocalTelemetryDirectory() };
+                var roots = new List<string> { standardLive };
                 if (!string.IsNullOrEmpty(configuredLive) && Path.IsPathRooted(configuredLive)) roots.Add(Path.GetFullPath(configuredLive));
                 fixtureLiveRoots = roots.ToArray();
                 AssertFixtureLiveGuard();
             }
             TargetPath = Path.Combine(directory, options.FileName);
             interval = options.MinIntervalMs;
+            this.report = report;
             string sid = WindowsIdentity.GetCurrent().User.Value;
             using (var hash = SHA256.Create()) mutexName = "Global\\DesktopWidgets.Telemetry." + BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(sid + "|" + TargetPath.ToUpperInvariant()))).Replace("-", "");
             worker = new Thread(Run) { IsBackground = true, Name = "telemetry-writer", Priority = ThreadPriority.BelowNormal };
@@ -92,6 +98,29 @@ namespace DesktopWidgets.Limits.Platform.WindowsTelemetry
         }
 
         void Run()
+        {
+            try
+            {
+                while (true)
+                {
+                    lock (gate) if (stopping) return;
+                    PublishUntilStopped();
+                    if (lastError != "writer_already_running") return;
+                    lock (gate)
+                    {
+                        if (stopping) return;
+                        Monitor.Wait(gate, 1000);
+                    }
+                }
+            }
+            finally
+            {
+                lock (gate) { stopping = true; pending = null; }
+                wake.Dispose();
+            }
+        }
+
+        void PublishUntilStopped()
         {
             Mutex mutex = null;
             FileStream pathLock = null;
@@ -127,6 +156,7 @@ namespace DesktopWidgets.Limits.Platform.WindowsTelemetry
                 }
                 pathLock = new FileStream(lockHandle, FileAccess.ReadWrite);
                 AssertPrivate(pathLock.GetAccessControl(), sid);
+                PrivateFile.CleanTemps(directory, "." + Path.GetFileName(TargetPath), TimeSpan.Zero);
                 var clock = Stopwatch.StartNew();
                 long next = 0;
                 while (true)
@@ -160,12 +190,10 @@ namespace DesktopWidgets.Limits.Platform.WindowsTelemetry
             catch (Exception) { lastError = "publisher_start_failed"; }
             finally
             {
-                lock (gate) { stopping = true; pending = null; }
-                if (pathLock != null) pathLock.Dispose();
+                pathLock?.Dispose();
                 // Mutex ownership belongs to this thread; only this thread releases it.
                 if (owned) mutex.ReleaseMutex();
                 if (mutex != null) mutex.Dispose();
-                wake.Dispose();
             }
         }
 
@@ -448,7 +476,7 @@ namespace DesktopWidgets.Limits.Platform.WindowsTelemetry
 
         public void Dispose()
         {
-            lock (gate) { if (stopping) return; stopping = true; pending = null; wake.Set(); }
+            lock (gate) { if (stopping) return; stopping = true; pending = null; Monitor.PulseAll(gate); wake.Set(); }
             if (Thread.CurrentThread != worker) worker.Join(1500);
         }
     }

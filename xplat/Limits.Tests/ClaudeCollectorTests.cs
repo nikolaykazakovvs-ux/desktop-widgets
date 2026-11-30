@@ -24,12 +24,12 @@ namespace DesktopWidgets.Limits.Tests
             };
             var snapshot = Collect(runner, new TestLog());
 
-            Assert.Equal(SvcStatus.NoData, snapshot.Status);
+            Assert.Equal(SvcStatus.Error, snapshot.Status);
             Assert.Equal("нужен вход", snapshot.StatusText);
             Assert.Equal(ClaudeCollector.LoginAction, snapshot.ActionId);
             Assert.All(snapshot.Bars, bar => Assert.Null(bar.Used));
             Assert.DoesNotContain(runner.Requests, request => request.Args.Contains("/usage"));
-            Assert.Equal("unavailable", QuotasProjection.ProjectProvider(snapshot)["status"]);
+            Assert.Equal("error", QuotasProjection.ProjectProvider(snapshot)["status"]);
         }
 
         [Fact]
@@ -175,18 +175,44 @@ namespace DesktopWidgets.Limits.Tests
             finally { Directory.Delete(dir, true); }
         }
 
+        [Fact]
+        public async Task IntermediateQuotaKeepsLastPlanUntilTheNextAccountReply()
+        {
+            var dir = Directory.CreateTempSubdirectory();
+            try
+            {
+                var paths = new AppPaths(Path.Combine(dir.FullName, "telemetry"), Path.Combine(dir.FullName, "config"));
+                var runner = new Runner { UsageResponse = """
+                    {"type":"control_response","response":{"request_id":"lw-usage","subtype":"success",
+                    "response":{"rate_limits":{"seven_day":{"utilization":40}}}}}
+                    """, Auth = new CliResult { ExitCode = 0, StdOut = """{"loggedIn":true,"subscriptionType":"max"}""" } };
+                using var controller = new Controller(new Options { FixtureUsage = "fixture" }, paths, new StateStore(paths.ConfigDirectory), runner);
+                await controller.RefreshAsync();
+                string previous = controller.Last("claude").AutoPlan;
+                Assert.False(string.IsNullOrWhiteSpace(previous));
+                ServiceSnapshot intermediate = null;
+                runner.BeforeAuth = () => intermediate = controller.Last("claude");
+                runner.Auth.StdOut = """{"loggedIn":true,"subscriptionType":"pro"}""";
+                await controller.RefreshAsync();
+                Assert.Equal(previous, intermediate.AutoPlan);
+                Assert.NotEqual(previous, controller.Last("claude").AutoPlan);
+            }
+            finally { dir.Delete(true); }
+        }
+
         sealed class Runner : IProcessRunner
         {
             public readonly List<CliRequest> Requests = new List<CliRequest>();
             public string Executable = "claude";
             public string UsageResponse;
-            public Action BeforeUsage;
+            public Action BeforeUsage, BeforeAuth;
             public CliResult Auth = new CliResult { ExitCode = 0, StdOut = "{\"loggedIn\":true}" };
             public CliResult TextUsage = new CliResult { ExitCode = 0 };
             public string Resolve(string configured, string name) => Executable;
             public CliResult Run(CliRequest request)
             {
                 Requests.Add(request);
+                if (request.Args.Contains("auth")) BeforeAuth?.Invoke();
                 return request.Args.Contains("/usage") ? TextUsage : Auth;
             }
             public ICliSession Start(CliRequest request)

@@ -13,14 +13,27 @@ namespace DesktopWidgets.Limits.Platform
         public static string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     }
 
-    // Файл Avalonia по умолчанию лежит рядом с её настройками, отдельно от пути WPF и Bridge.
+    // Оба виджета публикуют в каталог Bridge. Настройки xplat живут отдельно.
     public sealed class AppPaths : IAppPaths
     {
         public AppPaths(string telemetryDir = null, string configDir = null)
         {
             ConfigDirectory = configDir ?? Path.Combine(StandardRoot(), "limits-xplat");
-            string selected = telemetryDir ?? Environment.GetEnvironmentVariable("DESKTOP_WIDGETS_TELEMETRY_DIR");
-            TelemetryDirectory = string.IsNullOrEmpty(selected) ? LocalTelemetryDirectory() : selected;
+            string configured = Environment.GetEnvironmentVariable("DESKTOP_WIDGETS_TELEMETRY_DIR");
+            TelemetryDirectory = telemetryDir ?? (string.IsNullOrEmpty(configured) ? StandardTelemetryDirectory() : configured);
+        }
+
+        // Preserve relative CLI paths; let the publisher report an invalid explicit path in the UI.
+        public static string TelemetryArgument(string value)
+        {
+            try { return Path.GetFullPath(value); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return value; }
+        }
+
+        internal static bool WithinUnixRoot(string path, string root, bool mac)
+        {
+            var comparison = mac ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            return string.Equals(path, root, comparison) || path.StartsWith(root + "/", comparison);
         }
 
         public static string StandardRoot()

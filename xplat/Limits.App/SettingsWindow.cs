@@ -26,7 +26,7 @@ namespace DesktopWidgets.Limits.App
         readonly TextBlock error = new TextBlock { Foreground = Brushes.IndianRed, TextWrapping = TextWrapping.Wrap, IsVisible = false };
 
         public SettingsWindow(StateStore state, IReadOnlyList<ServiceConfig> services, Func<string, ServiceSnapshot> last,
-            Action applied, bool subscriptions = false, int fallbackRefreshSeconds = 300)
+            Action applied, bool subscriptions = false, int fallbackRefreshSeconds = 300, Func<string> telemetryError = null)
         {
             this.state = state;
             this.applied = applied;
@@ -41,6 +41,19 @@ namespace DesktopWidgets.Limits.App
             RequestedThemeVariant = state.Theme switch { "light" => ThemeVariant.Light, "dark" => ThemeVariant.Dark, _ => ThemeVariant.Default };
 
             var general = new StackPanel { Spacing = 10, Margin = new Thickness(2, 12, 2, 6) };
+            var publication = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            general.Children.Add(publication);
+            void UpdatePublication()
+            {
+                string code = telemetryError?.Invoke();
+                publication.IsVisible = code != null;
+                publication.Text = code == "writer_already_running" ? "Снимки квот публикует другой виджет. Ожидаем освобождения каталога."
+                    : "Не удалось опубликовать снимок квот (" + code + ").";
+            }
+            var timer = new Avalonia.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            timer.Tick += (_, _) => UpdatePublication();
+            Opened += (_, _) => { UpdatePublication(); timer.Start(); };
+            Closed += (_, _) => timer.Stop();
             theme = new ComboBox
             {
                 ItemsSource = new[] { "Системная", "Светлая", "Тёмная" },

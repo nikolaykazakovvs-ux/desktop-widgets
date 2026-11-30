@@ -35,7 +35,7 @@ namespace DesktopWidgets.Limits.Tests
             Assert.Equal(0, snapshot.Bars[0].Used);
             Assert.Null(snapshot.Bars[2].Used);
             Assert.Equal(100, snapshot.Bars[3].Used);
-            Assert.Equal("0", Assert.Single(snapshot.Extras).Value);
+            Assert.Empty(snapshot.Extras);
 
             object provider = QuotasProjection.ProjectProvider(snapshot);
             var windows = Json.Arr(Json.Get(provider, "pools")).SelectMany(pool => Json.Arr(Json.Get(pool, "windows"))).ToArray();
@@ -117,12 +117,29 @@ namespace DesktopWidgets.Limits.Tests
             Assert.Equal("--version", Assert.Single(runner.Calls));
         }
 
+        [Theory]
+        [InlineData("ru-RU")]
+        [InlineData("en-US")]
+        public void GoogleCreditsUseTheSameGroupingInEveryLocale(string language)
+        {
+            var previous = System.Globalization.CultureInfo.CurrentCulture;
+            try
+            {
+                System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo(language);
+                var runner = new FakeRunner { Usage = Success(Usage), Credits = Success(Credits.Replace("credits\":0", "credits\":1234.4")) };
+                runner.Usage.StdErr = "[mcp] provider not authenticated";
+                var snapshot = new AntigravityCollector(runner, runner, () => Now).Collect(Config(), 1);
+                Assert.Equal("1\u00a0234", Assert.Single(snapshot.Extras).Value);
+            }
+            finally { System.Globalization.CultureInfo.CurrentCulture = previous; }
+        }
+
         [Fact]
         public void SuccessfulBalanceIsReadAgainBecauseTheUsageReplyDoesNotIdentifyTheAccount()
         {
             var runner = new FakeRunner { Usage = Success(Usage), Credits = Success(Credits) };
             var collector = new AntigravityCollector(runner, runner, () => Now);
-            Assert.Equal("0", Assert.Single(collector.Collect(Config(), 1).Extras).Value);
+            Assert.Empty(collector.Collect(Config(), 1).Extras);
             runner.Credits = Success(Credits.Replace("credits\":0", "credits\":9"));
             Assert.Equal("9", Assert.Single(collector.Collect(Config(), 2).Extras).Value);
         }

@@ -27,6 +27,7 @@ namespace DesktopWidgets.Limits.App
             public ServiceConfig Config = config;
             public readonly Func<ServiceConfig, long, ServiceSnapshot> Collect = collect;
             public readonly Func<ServiceConfig, long, Action<ServiceSnapshot>, ServiceSnapshot, ServiceSnapshot> CollectWithQuota = collectWithQuota;
+            public ServiceSnapshot LastIdentifiedCodex;
             public long EnableVersion;
             public bool Polling, NetworkFailed, RetryAfterPoll;
         }
@@ -89,7 +90,7 @@ namespace DesktopWidgets.Limits.App
                 Add(ServiceConfig.CodexDefaults(), o.CodexCommand, codex.Collect, codex.Collect);
                 if (OperatingSystem.IsMacOS() || OperatingSystem.IsWindows())
                 {
-                    kimi = new KimiCollector(Runner, Log);
+                    kimi = new KimiCollector(Runner, Log, workspaceRoot: Paths.ConfigDirectory);
                     Add(ServiceConfig.KimiDefaults(), o.KimiCommand, kimi.Collect, (svc, gen, publish, _) => kimi.Collect(svc, gen, publish));
                     var antigravity = new AntigravityCollector(Runner, Log, executableModifiedAt: File.GetLastWriteTimeUtc);
                     Add(ServiceConfig.AntigravityDefaults(), o.AntigravityCommand, antigravity.Collect, (svc, gen, publish, _) => antigravity.Collect(svc, gen, publish));
@@ -98,7 +99,7 @@ namespace DesktopWidgets.Limits.App
             providers = configured.ToArray();
             DefaultServices = Array.AsReadOnly(providers.Select(p => p.Defaults).ToArray());
             defaultRefreshSeconds = o.RefreshSeconds;
-            Publisher = new QuotasPublisher(TelemetrySinks.Create(Paths.TelemetryDirectory, fixture), fixture, o.RefreshSeconds);
+            Publisher = new QuotasPublisher(TelemetrySinks.ForApp(Paths.TelemetryDirectory, fixture, Log), fixture, o.RefreshSeconds);
             refresh = new Timer(_ => _ = RefreshAsync());
             if (!fixture) recovery = new NetworkRecovery(() => _ = RetryNetworkAsync(), Log.Write);
             ApplySettings(state);
@@ -121,11 +122,15 @@ namespace DesktopWidgets.Limits.App
                 {
                     var config = provider.Defaults.Clone();
                     state.ApplyServiceSettings(config, fixture);
+                    bool serverChanged = config.Id == "kimi" && (config.StartServer != provider.Config.StartServer ||
+                        config.Command != provider.Config.Command);
+                    if (config.Id == "kimi" && (!config.Enabled || serverChanged)) kimi?.RetireServer();
+                    if (serverChanged || config.Enabled != provider.Config.Enabled) provider.EnableVersion++;
                     if (config.Enabled != provider.Config.Enabled)
                     {
-                        provider.EnableVersion++;
                         if (!config.Enabled)
                         {
+                            provider.LastIdentifiedCodex = null;
                             cache?.Forget(config.Id);
                             provider.NetworkFailed = provider.RetryAfterPoll = false;
                         }
@@ -196,7 +201,7 @@ namespace DesktopWidgets.Limits.App
                 provider.Polling = true;
                 version = provider.EnableVersion;
                 config = provider.Config;
-                previous = observations.GetValueOrDefault(config.Id);
+                previous = provider.LastIdentifiedCodex ?? observations.GetValueOrDefault(config.Id);
             }
             bool retry;
             try
@@ -208,6 +213,7 @@ namespace DesktopWidgets.Limits.App
                 lock (gate)
                 {
                     provider.Polling = false;
+                    if (config.Id == "kimi" && (!provider.Config.Enabled || provider.EnableVersion != version)) kimi?.RetireServer();
                     retry = !disposed && provider.Config.Enabled && (provider.EnableVersion != version || (provider.RetryAfterPoll && provider.NetworkFailed));
                     provider.RetryAfterPoll = false;
                 }
@@ -246,11 +252,24 @@ namespace DesktopWidgets.Limits.App
             lock (gate)
             {
                 if (disposed || !provider.Config.Enabled || provider.EnableVersion != version) return false;
+                if (!completed && snapshot.AutoPlan == null && observations.TryGetValue(config.Id, out var previous)
+                    && previous.AutoPlan != null && (snapshot.AccountScope == null || previous.AccountScope == snapshot.AccountScope))
+                {
+                    snapshot.AutoPlan = previous.AutoPlan;
+                    snapshot.AutoPlanIsLevel = previous.AutoPlanIsLevel;
+                    snapshot.AutoPlanSource = previous.AutoPlanSource;
+                    PlanResolver.Apply(snapshot, provider.Config);
+                }
                 if (completed)
                 {
                     provider.NetworkFailed = snapshot.Status == SvcStatus.Error && (snapshot.NetworkFailure || NetworkRecovery.IsOffline());
                     UpdateNetworkFailures();
                     cache?.Apply(snapshot);
+                    if (snapshot.Id == "codex")
+                    {
+                        if (snapshot.ForgetLastGood) provider.LastIdentifiedCodex = null;
+                        else if (snapshot.AccountScope != null) provider.LastIdentifiedCodex = snapshot;
+                    }
                 }
                 if (!ReferenceEquals(config, provider.Config)) PlanResolver.Apply(snapshot, provider.Config);
                 if (publishQuota || observations.GetValueOrDefault(config.Id)?.Generation != snapshot.Generation)
@@ -273,6 +292,7 @@ namespace DesktopWidgets.Limits.App
             }
             recovery?.Dispose();
             Wake.Dispose();
+            (Runner as ProcessRunner)?.Dispose();
             kimi?.Dispose();
             Publisher.Dispose();
         }

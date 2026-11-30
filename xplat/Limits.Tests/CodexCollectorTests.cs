@@ -51,7 +51,7 @@ namespace DesktopWidgets.Limits.Tests
         }
 
         [Theory]
-        [InlineData("""{"account":null,"requiresOpenaiAuth":true}""", "нужен вход", "unavailable")]
+        [InlineData("""{"account":null,"requiresOpenaiAuth":true}""", "нужен вход", "error")]
         [InlineData("""{"account":null,"requiresOpenaiAuth":false}""", "подписка недоступна", "unavailable")]
         [InlineData("""{"account":{"type":"apiKey"},"requiresOpenaiAuth":true}""", "подписка недоступна", "unavailable")]
         [InlineData("""{"account":null}""", "вход не проверен", "error")]
@@ -73,6 +73,7 @@ namespace DesktopWidgets.Limits.Tests
             var runner = new FakeRunner { Exe = null };
             var snap = new CodexCollector(runner, runner, () => Measured).Collect(ServiceConfig.CodexDefaults(), 1);
 
+            Assert.False(snap.ForgetLastGood);
             Assert.False(runner.Started);
             Assert.Equal("нет CLI", snap.StatusText);
             Assert.Equal("unavailable", Json.Get(Project(snap), "status"));
@@ -171,8 +172,8 @@ namespace DesktopWidgets.Limits.Tests
 
         [Theory]
         [InlineData("null", null)]
-        [InlineData("{\"credits\":[{\"status\":\"available\"}]}", null)]
-        [InlineData("{\"availableCount\":0,\"credits\":[{\"status\":\"available\",\"expiresAt\":1893456000}]}", "0")]
+        [InlineData("{\"credits\":[{\"status\":\"available\"}]}", "1")]
+        [InlineData("{\"availableCount\":0,\"credits\":[{\"status\":\"available\",\"expiresAt\":1893456000}]}", null)]
         [InlineData("{\"availableCount\":1,\"credits\":null}", "1")]
         public void ResetCountIsAuthoritativeAndExpiryCanBeUnknown(string allowance, string value)
         {
@@ -291,6 +292,25 @@ namespace DesktopWidgets.Limits.Tests
             var failed = new CodexCollector(runner, runner, () => Measured).Collect(ServiceConfig.CodexDefaults(), 1);
             Assert.Equal(network, failed.NetworkFailure);
             Assert.DoesNotContain(reason, failed.Message);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void QuotaFailureCarriesActivityOnlyForSameAccount(bool same)
+        {
+            var first = new FakeRunner(Initialized, SignedIn, Weekly, """{"id":4,"result":{"summary":{"lifetimeTokens":15}}}""");
+            var previous = new CodexCollector(first, first, () => Measured).Collect(ServiceConfig.CodexDefaults(), 1);
+            var second = new FakeRunner(Initialized, same ? SignedIn : SignedIn.Replace("synthetic@", "new@"),
+                """{"id":3,"error":{"message":"fixture error"}}""");
+            var result = new CodexCollector(second, second, () => Measured).Collect(ServiceConfig.CodexDefaults(), 2, null, previous);
+            Assert.Equal(SvcStatus.Error, result.Status);
+            if (same)
+            {
+                Assert.True(result.Activity.Stale);
+                Assert.Equal(15L, result.Activity.LifetimeTokens);
+            }
+            else Assert.Null(result.Activity);
         }
 
         [Fact]

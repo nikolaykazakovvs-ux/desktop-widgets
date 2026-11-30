@@ -9,12 +9,35 @@ namespace DesktopWidgets.Limits.Platform
     public static class TelemetrySinks
     {
         // Выбор писателя по ОС. Формат файла одинаковый (контракт 1.0.0), различается только защита каталога и файла.
-        public static ITelemetrySink Create(string directory, bool fixture)
+        public static ITelemetrySink Create(string directory, bool fixture, Action<string> report = null)
         {
             string mode = fixture ? "fixture" : "live";
             if (OperatingSystem.IsWindows())
-                return new WindowsSink(new TelemetrySnapshotWriter(new TelemetryWriterOptions { DirectoryPath = directory, FileName = "quotas-snapshot.json", Mode = mode, MinIntervalMs = 1000 }));
-            return new UnixTelemetryWriter(directory, "quotas-snapshot.json", mode, 1000);
+                return new WindowsSink(new TelemetrySnapshotWriter(new TelemetryWriterOptions { DirectoryPath = directory, FileName = "quotas-snapshot.json", Mode = mode, MinIntervalMs = 1000 }, report));
+            return new UnixTelemetryWriter(directory, "quotas-snapshot.json", mode, 1000, report);
+        }
+
+        public static ITelemetrySink ForApp(string directory, bool fixture, ILog log)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(directory)) throw new ArgumentException("directory_required");
+                return Create(directory, fixture, code => log.Write("telemetry: " + (code ?? "ok")));
+            }
+            catch (Exception ex) when (ex is ArgumentException or System.IO.IOException or UnauthorizedAccessException or NotSupportedException or System.Security.SecurityException)
+            {
+                log.Write("telemetry: invalid_directory (" + ex.GetType().Name + ")");
+                return new UnavailableSink();
+            }
+        }
+
+        sealed class UnavailableSink : ITelemetrySink
+        {
+            public string LastError => "invalid_directory";
+            public string TargetPath => null;
+            public long PublishedCount => 0;
+            public bool Submit(Func<DateTime, string> projection) => false;
+            public void Dispose() { }
         }
 
         [System.Runtime.Versioning.SupportedOSPlatform("windows")]

@@ -42,8 +42,11 @@ namespace DesktopWidgets.Limits.Tests
             Assert.Equal(SvcStatus.Ok, snap.Status);
             Assert.Equal(new[] { "web", "--json", "--host", "127.0.0.1", "--port", "0" }, runner.Request.Args);
             Assert.True(runner.Request.TerminateOnDispose);
-            Assert.True(runner.Stopped);
-            Assert.False(Directory.Exists(runner.Request.WorkingDirectory));
+            Assert.True(runner.Request.StopOnParentExit);
+            Assert.True(runner.Request.ReadOnlyStartupLine);
+            Assert.True(runner.Request.TimeoutMs >= 45000);
+            Assert.False(runner.Stopped);
+            Assert.True(Directory.Exists(runner.Request.WorkingDirectory));
             Assert.Equal(new[] { "/api/v1/oauth/usage", "/api/v1/oauth/userinfo" }, responder.RequestPaths);
             Assert.Equal(Observed, snap.DataTime);
             Assert.Equal(Observed.AddSeconds(1), snap.LastAttemptAt);
@@ -51,21 +54,30 @@ namespace DesktopWidgets.Limits.Tests
             Assert.Collection(snap.Bars,
                 b => AssertWindow(b, "subscription.code", "five_hour", 0),
                 b => AssertWindow(b, "subscription.shared", "month", 75));
-            Assert.Equal("$0 из $25", Assert.Single(snap.Extras).Value);
-            Assert.Equal("остаток · за месяц $5.50 из $25", snap.Extras[0].Detail);
+            Assert.Empty(snap.Extras);
             Assert.Collection(snap.Bars[1].Parts, p => Assert.Equal(21, p.Percent, 6), p => Assert.Equal(54, p.Percent, 6));
             object projection = QuotasProjection.ProjectProvider(snap);
             Assert.Equal("ok", Json.Get(projection, "status"));
             Assert.Equal(QuotasProjection.Stamp(Observed), Json.Get(projection, "measured_at"));
             Assert.DoesNotContain("synthetic-process-bearer", Json.Serialize(projection, false));
             Assert.DoesNotContain("Booster", Json.Serialize(projection, false));
+            var first = runner.Request;
+            responder.Enqueue(Usage);
+            responder.Enqueue("{}");
+            clock.Enqueue(Observed);
+            clock.Enqueue(Observed);
+            Assert.Equal(SvcStatus.Ok, collector.Collect(Service(), 2).Status);
+            Assert.Same(first, runner.Request);
+            collector.Dispose();
+            Assert.True(runner.Stopped);
+            Assert.False(Directory.Exists(first.WorkingDirectory));
         }
 
         [Theory]
-        [InlineData("""{"data":{"kind":"error","status":401}}""", null, "нет входа в CLI", "unavailable")]
-        [InlineData(Rejected, null, "нет входа в CLI", "unavailable")]
-        [InlineData("""{"data":{"kind":"error"}}""", """{"data":{"managed_provider":null}}""", "нет входа в CLI", "unavailable")]
-        [InlineData("""{"data":{"kind":"error"}}""", """{"data":{"managed_provider":{"status":"unauthenticated"},"models_ready":true}}""", "нет входа в CLI", "unavailable")]
+        [InlineData("""{"data":{"kind":"error","status":401}}""", null, "нет входа в CLI", "error")]
+        [InlineData(Rejected, null, "нет входа в CLI", "error")]
+        [InlineData("""{"data":{"kind":"error"}}""", """{"data":{"managed_provider":null}}""", "нет входа в CLI", "error")]
+        [InlineData("""{"data":{"kind":"error"}}""", """{"data":{"managed_provider":{"status":"unauthenticated"},"models_ready":true}}""", "нет входа в CLI", "error")]
         [InlineData("""{"data":{"kind":"error"}}""", """{"data":{"managed_provider":{"status":"authenticated"}}}""", "лимиты недоступны", "error")]
         [InlineData("""{"data":{"kind":"error"}}""", """{"data":{}}""", "лимиты недоступны", "error")]
         [InlineData("""{"data":{"kind":"ok","quota":{"usages":{"limit5h":{"usedRatio":1.5}}}}}""", null, "лимиты недоступны", "error")]
@@ -80,11 +92,11 @@ namespace DesktopWidgets.Limits.Tests
             Assert.Equal(status, snap.StatusText);
             Assert.Empty(snap.Bars);
             Assert.Null(snap.DataTime);
-            if (projected == "unavailable") Assert.Contains("Kimi Code CLI", snap.Message);
+            if (status == "нет входа в CLI") Assert.Contains("Kimi Code CLI", snap.Message);
             Assert.Equal(projected, Json.Get(QuotasProjection.ProjectProvider(snap), "status"));
             var paths = new List<string> { "/api/v1/oauth/usage" };
             if (auth != null) paths.Add("/api/v1/auth");
-            if (projected == "error") paths.Add("/api/v1/oauth/userinfo");
+            if (status != "нет входа в CLI") paths.Add("/api/v1/oauth/userinfo");
             Assert.Equal(paths, responder.RequestPaths);
         }
 
@@ -105,6 +117,20 @@ namespace DesktopWidgets.Limits.Tests
         }
 
         [Fact]
+        public void RestartsAnExitedServerAndRemovesItsDirectory()
+        {
+            var runner = new Launcher(Ready);
+            using var http = new HttpClient(new Responder(Usage, "{}", Usage, "{}"));
+            using var collector = new KimiCollector(runner, runner, http, () => Observed);
+            Assert.Equal(SvcStatus.Ok, collector.Collect(Service(), 1).Status);
+            var old = runner.Request.WorkingDirectory;
+            runner.Stopped = true;
+            Assert.Equal(SvcStatus.Ok, collector.Collect(Service(), 2).Status);
+            Assert.NotEqual(old, runner.Request.WorkingDirectory);
+            Assert.False(Directory.Exists(old));
+        }
+
+        [Fact]
         public void RejectsNonLoopbackOriginBeforeSendingBearer()
         {
             var runner = new Launcher(Ready.Replace("127.0.0.1", "outside.example.test"));
@@ -116,6 +142,129 @@ namespace DesktopWidgets.Limits.Tests
             Assert.Equal("сервер недоступен", snap.StatusText);
             Assert.Empty(responder.RequestPaths);
             Assert.True(runner.Stopped);
+        }
+
+        [Theory]
+        [InlineData("0.99", false)]
+        [InlineData("1", true)]
+        [InlineData("253", true)]
+        public void BoosterStartsAtOneCentIncludingLowercaseCurrency(string cents, bool visible)
+        {
+            var runner = new Launcher(Ready);
+            var usage = Usage.Replace("balanceCents\":0", "balanceCents\":" + cents).Replace("USD", "usd");
+            using var http = new HttpClient(new Responder(usage, "{}"));
+            using var collector = new KimiCollector(runner, runner, http, () => Observed);
+            var extras = collector.Collect(Service(), 1).Extras;
+            if (visible) Assert.Single(extras);
+            else Assert.Empty(extras);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void DisabledServerOrMissingExecutableRetiresActiveSession(bool missing)
+        {
+            var runner = new Launcher(Ready);
+            using var http = new HttpClient(new Responder(Usage, "{}"));
+            using var collector = new KimiCollector(runner, runner, http, () => Observed);
+            Assert.Equal(SvcStatus.Ok, collector.Collect(Service(), 1).Status);
+            string old = runner.Request.WorkingDirectory;
+            var service = Service();
+            service.StartServer = missing;
+            runner.Missing = missing;
+            Assert.Equal(SvcStatus.NoData, collector.Collect(service, 2).Status);
+            Assert.True(runner.Stopped);
+            Assert.False(Directory.Exists(old));
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("404")]
+        public void TransportFailureReleasesServerAndNextPollStartsFresh(string failure)
+        {
+            var runner = new Launcher(Ready);
+            using var http = new HttpClient(new Responder(failure, Usage, "{}"));
+            using var collector = new KimiCollector(runner, runner, http, () => Observed);
+            Assert.Equal(SvcStatus.Error, collector.Collect(Service(), 1).Status);
+            var first = runner.Request;
+            Assert.True(runner.Stopped);
+            Assert.False(Directory.Exists(first.WorkingDirectory));
+            Assert.Equal(SvcStatus.Ok, collector.Collect(Service(), 2).Status);
+            Assert.NotSame(first, runner.Request);
+        }
+
+        [Fact]
+        public void SlowStartupLeavesFullHttpBudget()
+        {
+            var runner = new Launcher(Ready) { StartupDelay = 1100 };
+            using var http = new HttpClient(new Responder(Usage, "{}"));
+            using var collector = new KimiCollector(runner, runner, http, () => Observed);
+            var service = Service();
+            service.TimeoutSeconds = 1;
+            Assert.Equal(SvcStatus.Ok, collector.Collect(service, 1).Status);
+            Assert.Equal(45000, runner.Request.TimeoutMs);
+        }
+
+        [Fact]
+        public void SlowUsageRequestIsCancelledAtItsOwnDeadline()
+        {
+            var runner = new Launcher(Ready);
+            using var http = new HttpClient(new Responder("wait-for-timeout"));
+            using var collector = new KimiCollector(runner, runner, http, () => Observed);
+            var service = Service();
+            service.TimeoutSeconds = 1;
+            Assert.Equal("тайм-аут", collector.Collect(service, 1).StatusText);
+            Assert.True(runner.Stopped);
+        }
+
+        [Fact]
+        public void RetireReturnsWhileTheOwnedSessionIsStillStopping()
+        {
+            using var entered = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            var runner = new Launcher(Ready) { OnStop = () => { entered.Set(); release.Wait(TimeSpan.FromSeconds(5)); } };
+            using var http = new HttpClient(new Responder(Usage, "{}"));
+            using var collector = new KimiCollector(runner, runner, http, () => Observed);
+            Assert.Equal(SvcStatus.Ok, collector.Collect(Service(), 1).Status);
+            try
+            {
+                collector.RetireServer();
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken));
+                Assert.False(runner.Stopped);
+            }
+            finally { release.Set(); }
+            collector.Dispose();
+            Assert.True(runner.Stopped);
+        }
+
+        [Fact]
+        public void StartupRecoversOnlyDeadOwnersWorkspacesInThisConfiguration()
+        {
+            var dir = Directory.CreateTempSubdirectory();
+            try
+            {
+                var runner = new Launcher(Ready);
+                using var http = new HttpClient(new Responder(Usage, "{}"));
+                using var first = new KimiCollector(runner, runner, http, () => Observed, dir.FullName);
+                Assert.Equal(SvcStatus.Ok, first.Collect(Service(), 1).Status);
+                var live = runner.Request.WorkingDirectory;
+                using var dead = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = OperatingSystem.IsWindows() ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : "/bin/sh",
+                    Arguments = OperatingSystem.IsWindows() ? "/d /c set /p x=" : "-c read",
+                    RedirectStandardInput = true, UseShellExecute = false, CreateNoWindow = true
+                });
+                var abandoned = Directory.CreateDirectory(Path.Combine(dir.FullName,
+                    $"limits-kimi-{dead.Id}-{dead.StartTime.ToUniversalTime().Ticks}-{Guid.NewGuid():N}"));
+                dead.StandardInput.Close();
+                Assert.True(dead.WaitForExit(5000));
+                var unrelated = Directory.CreateDirectory(Path.Combine(dir.FullName, "limits-kimi-unrelated"));
+                using var next = new KimiCollector(runner, runner, http, () => Observed, dir.FullName);
+                Assert.False(Directory.Exists(abandoned.FullName));
+                Assert.True(Directory.Exists(live));
+                Assert.True(Directory.Exists(unrelated.FullName));
+            }
+            finally { dir.Delete(true); }
         }
 
         static void AssertWindow(LimitBar bar, string pool, string window, double used)
@@ -132,24 +281,29 @@ namespace DesktopWidgets.Limits.Tests
         sealed class Launcher(string ready) : IProcessRunner, ICliSession, ILog
         {
             public CliRequest Request;
-            public bool Stopped;
-            public string Resolve(string configured, string name) => name;
+            public bool Stopped, Missing;
+            public int StartupDelay;
+            public Action OnStop;
+            public bool IsAlive => !Stopped;
+            public string Resolve(string configured, string name) => Missing ? null : name;
             public CliResult Run(CliRequest request) => throw new NotSupportedException();
             public ICliSession Start(CliRequest request)
             {
                 Request = request;
+                Stopped = false;
                 return this;
             }
             public void WriteLine(string line) => throw new NotSupportedException();
-            public string ReadLine(int timeoutMs, out bool timedOut) { timedOut = false; return ready; }
+            public string ReadLine(int timeoutMs, out bool timedOut) { Thread.Sleep(StartupDelay); timedOut = false; return ready; }
             public string StdErrHint() => throw new NotSupportedException();
-            public void Dispose() => Stopped = true;
+            public void Dispose() { OnStop?.Invoke(); Stopped = true; }
             public void Write(string line) { }
         }
 
         sealed class Responder(params string[] replies) : HttpMessageHandler
         {
             readonly Queue<string> pending = new Queue<string>(replies);
+            public void Enqueue(string reply) => pending.Enqueue(reply);
             public readonly List<string> RequestPaths = new List<string>();
 
             protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -158,8 +312,16 @@ namespace DesktopWidgets.Limits.Tests
                 Assert.Equal("127.0.0.1", request.RequestUri.Host);
                 Assert.Equal("synthetic-process-bearer", request.Headers.Authorization.Parameter);
                 RequestPaths.Add(request.RequestUri.AbsolutePath);
+                cancellationToken.ThrowIfCancellationRequested();
                 if (pending.Count == 0) return new HttpResponseMessage(HttpStatusCode.NotFound);
-                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(pending.Dequeue()) };
+                string reply = pending.Dequeue() ?? throw new HttpRequestException();
+                if (reply == "wait-for-timeout")
+                {
+                    Assert.True(cancellationToken.WaitHandle.WaitOne(4000));
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+                if (reply == "404") return new HttpResponseMessage(HttpStatusCode.NotFound);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(reply) };
             }
 
             protected override System.Threading.Tasks.Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

@@ -187,7 +187,7 @@ namespace DesktopWidgets.Limits.App
             DismissPreview(true);
             if (settings != null) { settings.SelectTab(subscriptions); settings.Activate(); return; }
             settings = new SettingsWindow(State, Controller.DefaultServices, Controller.Last, ApplySettings,
-                subscriptions, Program.Options.RefreshSeconds);
+                subscriptions, Program.Options.RefreshSeconds, () => Controller.Publisher.Sink.LastError);
             settings.Closed += (_, __) => settings = null;
             if (Card.IsVisible) _ = settings.ShowDialog(Card);
             else settings.Show();
