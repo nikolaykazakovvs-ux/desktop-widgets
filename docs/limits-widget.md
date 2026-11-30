@@ -128,7 +128,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\update-limits-widg
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\update-limits-widget.ps1 `
   -PackagePath ".\LimitsWidget-1.1.0-win-x64.zip" `
-  -ExtractTo "D:\Temp\limits-widget-extracted"
+  -ExtractTo "$PWD\.work\limits-widget-extracted"
 ```
 
 Обратимое обновление установленной копии:
