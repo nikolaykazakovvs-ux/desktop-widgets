@@ -11,6 +11,12 @@ namespace DesktopWidgets.Limits.Platform
     {
         public const string Tooltip = "Лимиты нейросетей";
 
+        const string StatusPrefix = Tooltip + " · ";
+
+        internal static bool IsWidgetTooltip(string value) =>
+            value == Tooltip || (value != null && value.StartsWith(StatusPrefix, StringComparison.Ordinal)
+                && !value.AsSpan(StatusPrefix.Length).IsWhiteSpace());
+
         public static bool TrySample(out Rectangle tray, out Point cursor)
         {
             tray = default;
@@ -57,7 +63,7 @@ namespace DesktopWidgets.Limits.Platform
             if (Kind(view, Select("isKindOfClass:"), type))
             {
                 var tooltip = Send(view, Select("toolTip"));
-                return Marshal.PtrToStringUTF8(Send(tooltip, Select("UTF8String"))) == Tooltip;
+                return IsWidgetTooltip(Marshal.PtrToStringUTF8(Send(tooltip, Select("UTF8String"))));
             }
             var children = Send(view, Select("subviews"));
             for (int i = 0; i < Count(children); i++)
