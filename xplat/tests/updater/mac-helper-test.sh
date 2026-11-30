@@ -90,8 +90,9 @@ OLD
     wait "$parent"
     transactions=1
     if [[ "$outcome" == interrupt || "$outcome" == recover-failed ]]; then
-        sed '/^: > "\$reserved\/ready"/i\
-kill -KILL $$' "$stage/mac-files.sh" > "$stage/fault.sh"
+        awk '$0 == ": > \"$reserved/ready\"" { print "kill -KILL $$"; matches++ }
+             { print }
+             END { if (matches != 1) exit 1 }' "$stage/mac-files.sh" > "$stage/fault.sh"
         cp "$stage/mac-files.sh" "$target/clean.sh"
         cp "$stage/fault.sh" "$stage/mac-files.sh"
         run_helper install
@@ -119,8 +120,9 @@ kill -KILL $$' "$stage/mac-files.sh" > "$stage/fault.sh"
     if [[ "$outcome" == confirmed ]]; then
         # Interrupt the file worker after receiving the child's receipt but before cleanup.
         cp "$stage/mac-files.sh" "$target/clean.sh"
-        sed '/^trap - EXIT/a\
-kill -KILL $$' "$target/clean.sh" > "$stage/mac-files.sh"
+        awk '{ print }
+             $0 == "trap - EXIT" { print "kill -KILL $$"; matches++ }
+             END { if (matches != 1) exit 1 }' "$target/clean.sh" > "$stage/mac-files.sh"
         run_helper install
         [[ $result != 0 && -e "$stage/health" && -d "$install.bak" ]]
         kill "$(cat "$stage/child.pid")"
