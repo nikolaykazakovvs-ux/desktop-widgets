@@ -708,7 +708,12 @@ namespace LimitsWidget
             var sep = MenuStyles.Separator(t);
 
             bool shownAtOpen = IsShownNow();
-            AddMenuItems(m, WidgetMenu.Build(fromTray, shownAtOpen, true), item, sep, shownAtOpen);
+            m.Resources["LW.Hover"] = t.Hover;   // подсветка кнопок − / +
+            menuTheme = t;
+            var pages = CardOrder.Apply(snaps, state.CardOrder)
+                .Where(s => !string.IsNullOrEmpty(s.Url))
+                .Select(s => new KeyValuePair<string, string>((s.Title ?? s.Id) + " — страница лимитов", s.Url));
+            AddMenuItems(m, WidgetMenu.Build(fromTray, shownAtOpen, true, pages: pages), item, sep, shownAtOpen);
             var owner = anchor == null ? null : Window.GetWindow(anchor);
             if (owner != null && owner.IsVisible)
             {
@@ -744,6 +749,11 @@ namespace LimitsWidget
                     parent.Items.Add(new Separator { Style = separatorStyle });
                     continue;
                 }
+                if (entry.Stepper)
+                {
+                    parent.Items.Add(StepperItem(entry, itemStyle));
+                    continue;
+                }
                 var mi = new MenuItem { Style = itemStyle, Tag = entry };
                 UpdateMenuItem(mi, entry);
                 if (entry.Children.Length > 0)
@@ -751,20 +761,53 @@ namespace LimitsWidget
                 else
                 {
                     var command = entry.Command;
-                    mi.StaysOpenOnClick = command == WidgetCommand.OpacityLess || command == WidgetCommand.OpacityMore
-                        || command == WidgetCommand.ScaleLess || command == WidgetCommand.ScaleMore;
+                    string argument = entry.Argument;
                     mi.Click += (sender, e) =>
                     {
                         e.Handled = true;
+                        if (command == WidgetCommand.OpenPage) { OpenUrl(argument); return; }
                         ExecuteMenuCommand(command, shownAtOpen);
-                        if (!mi.StaysOpenOnClick) return;
-                        var group = (MenuItem)parent;
-                        UpdateMenuItem(group, (WidgetMenuEntry)group.Tag);
-                        foreach (MenuItem step in group.Items) UpdateMenuItem(step, (WidgetMenuEntry)step.Tag);
                     };
                 }
                 parent.Items.Add(mi);
             }
+        }
+
+        Theme menuTheme;
+
+        // Строка меню «Название   [−] 80 % [+]» как в 1.1: шаг 5 %, меню при этом не закрывается.
+        MenuItem StepperItem(WidgetMenuEntry entry, Style style)
+        {
+            var t = menuTheme ?? theme ?? Theme.Resolve(state.Theme);
+            bool opacity = entry.Command == WidgetCommand.Opacity;
+            Func<string> value = () => Pct(opacity ? state.Opacity : state.Scale);
+            var g = new Grid { MinWidth = 250 };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var label = new TextBlock { Text = entry.Label, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+            Grid.SetColumn(label, 1);
+            g.Children.Add(label);
+
+            var shown = new TextBlock { Text = value(), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            System.Windows.Documents.Typography.SetNumeralAlignment(shown, FontNumeralAlignment.Tabular);
+            Grid.SetColumn(shown, 3);
+            g.Children.Add(shown);
+
+            var minus = CardView.IconButton("\uE738", "Меньше", t, 24, 11);
+            minus.Click += (s, e) => { ExecuteMenuCommand(entry.Children[0].Command, false); shown.Text = value(); };
+            Grid.SetColumn(minus, 2);
+            g.Children.Add(minus);
+
+            var plus = CardView.IconButton("\uE710", "Больше", t, 24, 11);
+            plus.Click += (s, e) => { ExecuteMenuCommand(entry.Children[1].Command, false); shown.Text = value(); };
+            Grid.SetColumn(plus, 4);
+            g.Children.Add(plus);
+
+            return new MenuItem { Header = g, Style = style, StaysOpenOnClick = true, Tag = entry };
         }
 
         void UpdateMenuItem(MenuItem item, WidgetMenuEntry entry)
@@ -781,15 +824,7 @@ namespace LimitsWidget
                 case WidgetCommand.AlwaysOnTop: check = state.Topmost; break;
                 case WidgetCommand.LockPosition: check = state.Locked; break;
                 case WidgetCommand.Compact: check = state.Compact; break;
-                case WidgetCommand.ThemeSystem: check = state.Theme == "auto"; break;
-                case WidgetCommand.ThemeLight: check = state.Theme == "light"; break;
-                case WidgetCommand.ThemeDark: check = state.Theme == "dark"; break;
-                case WidgetCommand.Opacity: label += " · " + Pct(state.Opacity); break;
-                case WidgetCommand.OpacityLess: enabled = state.Opacity > State.OpacityMin; break;
-                case WidgetCommand.OpacityMore: enabled = state.Opacity < 1; break;
-                case WidgetCommand.Scale: label += " · " + Pct(state.Scale); break;
-                case WidgetCommand.ScaleLess: enabled = state.Scale > State.ScaleMin; break;
-                case WidgetCommand.ScaleMore: enabled = state.Scale < State.ScaleMax; break;
+                case WidgetCommand.Theme: label = "Тема: " + WidgetMenu.ThemeName(state.Theme); break;
                 case WidgetCommand.ResetOrder: enabled = state.CardOrder.Count > 0; break;
                 case WidgetCommand.LaunchAtLogin: check = Autostart.IsEnabled(); break;
             }
@@ -808,9 +843,7 @@ namespace LimitsWidget
                 case WidgetCommand.AlwaysOnTop: ToggleTopmost(); return;
                 case WidgetCommand.LockPosition: state.Locked = !state.Locked; break;
                 case WidgetCommand.Compact: state.Compact = !state.Compact; break;
-                case WidgetCommand.ThemeSystem: state.Theme = "auto"; break;
-                case WidgetCommand.ThemeLight: state.Theme = "light"; break;
-                case WidgetCommand.ThemeDark: state.Theme = "dark"; break;
+                case WidgetCommand.Theme: CycleTheme(); return;
                 case WidgetCommand.OpacityLess: state.Opacity = Clamp(state.Opacity - .05, State.OpacityMin, 1); break;
                 case WidgetCommand.OpacityMore: state.Opacity = Clamp(state.Opacity + .05, State.OpacityMin, 1); break;
                 case WidgetCommand.ScaleLess: state.Scale = Clamp(state.Scale - .05, State.ScaleMin, State.ScaleMax); break;

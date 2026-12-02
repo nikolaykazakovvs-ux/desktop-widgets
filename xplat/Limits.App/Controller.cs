@@ -286,6 +286,96 @@ namespace DesktopWidgets.Limits.App
             return true;
         }
 
+        // ---------- Подключение CLI к виджету ----------
+        // Один и тот же сборщик, что и при обычном опросе: найден ли CLI, есть ли вход, отдаёт ли он лимиты.
+        // Токены не читаются: статус определяет ответ самого CLI (как при опросе).
+
+        public static string ExecutableName(string id) => id == "antigravity" ? "agy" : id;
+
+        readonly HashSet<string> probing = new HashSet<string>(StringComparer.Ordinal);
+
+        public string ResolveExecutable(string id, string commandOverride = null)
+        {
+            var provider = providers.FirstOrDefault(p => p.Config.Id == id);
+            if (provider == null) return null;
+            string command = commandOverride ?? provider.Config.Command;
+            return Runner.Resolve(string.IsNullOrWhiteSpace(command) ? null : command, ExecutableName(id));
+        }
+
+        public async Task<CliConnection> ProbeAsync(string id, string commandOverride = null)
+        {
+            var provider = providers.FirstOrDefault(p => p.Config.Id == id);
+            if (provider == null) return new CliConnection(id, CliConnectionState.Failed, null, "Сервис не поддерживается.", null);
+            string executable = ResolveExecutable(id, commandOverride);
+            if (executable == null) return new CliConnection(id, CliConnectionState.NotFound, null, null, null);
+            bool enabled;
+            lock (gate)
+            {
+                if (disposed || !probing.Add(id)) return new CliConnection(id, CliConnectionState.Checking, executable, null, null);
+                enabled = provider.Config.Enabled;
+            }
+            try
+            {
+                ServiceSnapshot snapshot;
+                if (enabled && commandOverride == null)
+                {
+                    await RefreshProviderAsync(provider);
+                    snapshot = Last(id);
+                }
+                else
+                {
+                    ServiceConfig config;
+                    lock (gate) config = provider.Config.Clone();
+                    config.Enabled = true;
+                    if (commandOverride != null) config.Command = commandOverride;
+                    long attempt = Interlocked.Increment(ref generation);
+                    try { snapshot = await Task.Run(() => provider.Collect(config, attempt)); }
+                    finally
+                    {
+                        bool stillOff;
+                        lock (gate) stillOff = !provider.Config.Enabled;
+                        if (id == "kimi" && stillOff) kimi?.RetireServer();
+                    }
+                }
+                var result = Classify(id, executable, snapshot);
+                Log.Write($"подключение {id}: {result.State}");
+                return result;
+            }
+            catch (Exception ex)
+            {
+                Log.Write($"подключение {id}: {ex.GetType().Name}");
+                return new CliConnection(id, CliConnectionState.Failed, executable, "Проверка не удалась.", null);
+            }
+            finally { lock (gate) probing.Remove(id); }
+        }
+
+        internal static CliConnection Classify(string id, string executable, ServiceSnapshot s)
+        {
+            if (s == null) return new CliConnection(id, CliConnectionState.Failed, executable, "CLI не ответил.", null);
+            if (s.ActionId == id + "-login") return new CliConnection(id, CliConnectionState.NeedsLogin, executable, s.Message, null);
+            if (s.Status == SvcStatus.NoData && s.StatusText == "нет CLI") return new CliConnection(id, CliConnectionState.NotFound, null, null, null);
+            bool data = s.Bars.Any(b => !b.Placeholder) || s.Extras.Count > 0;
+            if (s.Status is SvcStatus.Ok or SvcStatus.Stale or SvcStatus.Fixture || data)
+                return new CliConnection(id, CliConnectionState.Connected, executable, null, s.AutoPlan);
+            return new CliConnection(id, CliConnectionState.Failed, executable, s.Message ?? s.StatusText, null);
+        }
+
+        // Первый запуск и «Найти CLI снова»: CLI, у которых пользователь ещё не выбирал «подключить/отключить»,
+        // проверяются; авторизованные подключаются сами. Явный выбор пользователя не меняется.
+        public async Task<IReadOnlyList<CliConnection>> DiscoverAsync(StateStore state, bool includeDecided = false)
+        {
+            if (fixture) return Array.Empty<CliConnection>();
+            var ids = providers.Select(p => p.Defaults.Id).Where(id => includeDecided || !state.HasProviderChoice(id)).ToArray();
+            var results = await Task.WhenAll(ids.Select(id => ProbeAsync(id)));
+            var connected = results.Where(r => r.State == CliConnectionState.Connected && !state.HasProviderChoice(r.Id)).Select(r => r.Id).ToArray();
+            if (connected.Length > 0 && state.TrySetProviders(connected.ToDictionary(id => id, _ => (bool?)true), automatic: true))
+            {
+                ApplySettings(state);
+                _ = RefreshAsync();
+            }
+            return results;
+        }
+
         public void Dispose()
         {
             lock (gate)
@@ -300,6 +390,10 @@ namespace DesktopWidgets.Limits.App
             Publisher.Dispose();
         }
     }
+
+    public enum CliConnectionState { Checking, Connected, NeedsLogin, NotFound, Failed }
+
+    public sealed record CliConnection(string Id, CliConnectionState State, string Executable, string Detail, string Plan);
 
     // Тестовый источник: ответ get_usage из файла вместо настоящего CLI (для снимков экрана без личного аккаунта).
     sealed class FixtureRunner : IProcessRunner

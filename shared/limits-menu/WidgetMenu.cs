@@ -1,11 +1,14 @@
+using System.Collections.Generic;
+
 namespace DesktopWidgets.Limits.Menu
 {
     public enum WidgetCommand
     {
-        Separator, ShowHide, Refresh, AlwaysOnTop, LockPosition, Compact, Appearance,
-        Theme, ThemeSystem, ThemeLight, ThemeDark, Opacity, OpacityLess, OpacityMore,
-        Scale, ScaleLess, ScaleMore, ResetOrder, Subscriptions, Settings, Tools,
-        OpenConfig, OpenFolder, LaunchAtLogin, Quit, Updates, CheckUpdate, InstallUpdate, ArchiveUpdate, CheckAutomatically, InstallAutomatically, UpdateStatus
+        Separator, ShowHide, Refresh, AlwaysOnTop, LockPosition, Compact, ResetOrder, Theme,
+        Subscriptions, Settings, OpenPage,
+        Opacity, OpacityLess, OpacityMore, Scale, ScaleLess, ScaleMore,
+        LaunchAtLogin, Updates, CheckUpdate, InstallUpdate, ArchiveUpdate, CheckAutomatically, InstallAutomatically, UpdateStatus,
+        OpenConfig, OpenFolder, Quit
     }
 
     public sealed class WidgetMenuEntry
@@ -13,47 +16,65 @@ namespace DesktopWidgets.Limits.Menu
         public readonly WidgetCommand Command;
         public readonly string Label;
         public readonly WidgetMenuEntry[] Children;
+        // Stepper: «Название  [−] 95 %  [+]» в одной строке; Children — команды «меньше» и «больше».
+        // Меню, которое умеет только текст (трей Windows, строка меню macOS), показывает их двумя строками.
+        public readonly bool Stepper;
+        public readonly string Argument;   // OpenPage: адрес страницы
 
-        internal WidgetMenuEntry(WidgetCommand command, string label, params WidgetMenuEntry[] children)
+        internal WidgetMenuEntry(WidgetCommand command, string label, bool stepper, string argument, params WidgetMenuEntry[] children)
         {
             Command = command;
             Label = label;
+            Stepper = stepper;
+            Argument = argument;
             Children = children;
         }
     }
 
-    // Both desktop shells render this tree. Only the adapters read live state or execute OS commands.
+    // Плоское меню «Лимитов» 1.1: всё частое — на первом уровне, прозрачность и размер — кнопками «− / +» в строке,
+    // единственное подменю — «Обновления». Его рисуют и WPF-виджет, и Avalonia-виджет (карточка и трей).
     public static class WidgetMenu
     {
-        public static WidgetMenuEntry[] Build(bool fromTray, bool cardVisible, bool supportsLaunchAtLogin, bool supportsUpdates = false)
+        public static WidgetMenuEntry[] Build(bool fromTray, bool cardVisible, bool supportsLaunchAtLogin, bool supportsUpdates = false,
+            bool connections = false, IEnumerable<KeyValuePair<string, string>> pages = null)
         {
-            var rows = new System.Collections.Generic.List<WidgetMenuEntry>();
+            var rows = new List<WidgetMenuEntry>();
             if (fromTray)
+            {
                 rows.Add(Item(WidgetCommand.ShowHide, cardVisible ? "Скрыть виджет" : "Показать виджет"));
+                rows.Add(Separator());
+            }
             rows.Add(Item(WidgetCommand.Refresh, "Обновить сейчас"));
             rows.Add(Separator());
-            rows.Add(Item(WidgetCommand.AlwaysOnTop, "Поверх остальных окон"));
+            rows.Add(Item(WidgetCommand.AlwaysOnTop, "Всегда поверх окон"));
             rows.Add(Item(WidgetCommand.LockPosition, "Зафиксировать положение"));
             rows.Add(Item(WidgetCommand.Compact, "Компактный вид"));
+            rows.Add(Item(WidgetCommand.ResetOrder, "Сбросить порядок карточек"));
+            rows.Add(Item(WidgetCommand.Theme, "Тема"));
+            if (connections)
+                rows.Add(Item(WidgetCommand.Subscriptions, "Подключения и подписки…"));
+            else
+            {
+                rows.Add(Item(WidgetCommand.Subscriptions, "Подписки…"));
+                rows.Add(Item(WidgetCommand.Settings, "Настройки…"));
+            }
+
+            bool first = true;
+            if (pages != null)
+                foreach (var page in pages)
+                {
+                    if (string.IsNullOrEmpty(page.Value)) continue;
+                    if (first) rows.Add(Separator());
+                    first = false;
+                    rows.Add(new WidgetMenuEntry(WidgetCommand.OpenPage, page.Key, false, page.Value));
+                }
+
             rows.Add(Separator());
-            rows.Add(Item(WidgetCommand.Appearance, "Внешний вид",
-                Item(WidgetCommand.Theme, "Тема",
-                    Item(WidgetCommand.ThemeSystem, "Системная"),
-                    Item(WidgetCommand.ThemeLight, "Светлая"),
-                    Item(WidgetCommand.ThemeDark, "Тёмная")),
-                Item(WidgetCommand.Opacity, "Непрозрачность фона",
-                    Item(WidgetCommand.OpacityLess, "Уменьшить"),
-                    Item(WidgetCommand.OpacityMore, "Увеличить")),
-                Item(WidgetCommand.Scale, "Размер виджета",
-                    Item(WidgetCommand.ScaleLess, "Уменьшить"),
-                    Item(WidgetCommand.ScaleMore, "Увеличить")),
-                Separator(), Item(WidgetCommand.ResetOrder, "Сбросить порядок карточек")));
-            rows.Add(Item(WidgetCommand.Subscriptions, "Подписки…"));
-            rows.Add(Item(WidgetCommand.Settings, "Настройки…"));
+            rows.Add(Stepper(WidgetCommand.Opacity, "Непрозрачность фона", WidgetCommand.OpacityLess, WidgetCommand.OpacityMore));
+            rows.Add(Stepper(WidgetCommand.Scale, "Размер", WidgetCommand.ScaleLess, WidgetCommand.ScaleMore));
             rows.Add(Separator());
-            rows.Add(Item(WidgetCommand.Tools, "Файлы виджета",
-                Item(WidgetCommand.OpenConfig, "Открыть файл настроек"),
-                Item(WidgetCommand.OpenFolder, "Открыть папку виджета")));
+            if (supportsLaunchAtLogin)
+                rows.Add(Item(WidgetCommand.LaunchAtLogin, "Запускать при входе в систему"));
             if (supportsUpdates)
                 rows.Add(Item(WidgetCommand.Updates, "Обновления",
                     Item(WidgetCommand.CheckUpdate, "Проверить обновления"),
@@ -62,18 +83,25 @@ namespace DesktopWidgets.Limits.Menu
                     Separator(), Item(WidgetCommand.CheckAutomatically, "Проверять обновления"),
                     Item(WidgetCommand.InstallAutomatically, "Устанавливать обновления автоматически"),
                     Separator(), Item(WidgetCommand.UpdateStatus, "Версия приложения")));
-            if (supportsLaunchAtLogin)
-                rows.Add(Item(WidgetCommand.LaunchAtLogin, "Запускать при входе в систему"));
+            rows.Add(Item(WidgetCommand.OpenConfig, "Открыть файл настроек"));
+            rows.Add(Item(WidgetCommand.OpenFolder, "Открыть папку виджета"));
             rows.Add(Separator());
-            rows.Add(Item(WidgetCommand.Quit, "Завершить работу"));
+            rows.Add(Item(WidgetCommand.Quit, "Выход"));
             return rows.ToArray();
         }
 
-        static WidgetMenuEntry Item(WidgetCommand command, string label, params WidgetMenuEntry[] children)
-        {
-            return new WidgetMenuEntry(command, label, children);
-        }
+        // Текстовое меню (без кнопок в строке): шаг «− / +» превращается в две строки.
+        public static string StepLabel(string stepperLabel, string value, bool increase) =>
+            stepperLabel + " · " + value + (increase ? " — больше" : " — меньше");
 
-        static WidgetMenuEntry Separator() { return Item(WidgetCommand.Separator, null); }
+        public static string ThemeName(string mode) => mode == "dark" ? "тёмная" : mode == "light" ? "светлая" : "системная";
+
+        static WidgetMenuEntry Stepper(WidgetCommand command, string label, WidgetCommand less, WidgetCommand more) =>
+            new WidgetMenuEntry(command, label, true, null, Item(less, "Меньше"), Item(more, "Больше"));
+
+        static WidgetMenuEntry Item(WidgetCommand command, string label, params WidgetMenuEntry[] children) =>
+            new WidgetMenuEntry(command, label, false, null, children);
+
+        static WidgetMenuEntry Separator() => Item(WidgetCommand.Separator, null);
     }
 }

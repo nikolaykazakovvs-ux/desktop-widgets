@@ -78,7 +78,7 @@ On 18 October 2026, the optional helper was installed on a real Windows host usi
 
 ### Windows and macOS · v0.4.0
 
-Open **«Подписки…»** and enable the providers you use. A fresh install starts with every source off. Each provider needs a compatible local CLI or supported local source and its own account session. Kimi reads the **Kimi Code CLI** session. If the card shows «Войти в Kimi Code», use that button to sign in.
+On first start the widget finds installed provider CLIs that are already signed in and connects them automatically. **«Подключения и подписки…»** (Connections) shows each provider's status and offers sign-in, a CLI path picker and a rescan. Kimi reads the **Kimi Code CLI** session. If the card shows «Войти в Kimi Code», use that button to sign in.
 
 The header switches between **tabs** (one card at a time) and a **feed** of separate cards. Hovering over the tray or menu bar icon opens a second view while the desktop widget keeps its position, selection and visibility. Codex displays seven-day account activity and available free resets when reported. Viewing the reset count is read-only.
 

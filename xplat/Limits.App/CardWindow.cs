@@ -213,10 +213,10 @@ namespace DesktopWidgets.Limits.App
             for (int i = 0; i < order.Length; i++) PutCardAt(sections[order[i]], i);
             if (order.Length == 0)
             {
-                var choose = new Button { Content = "Подписки…", HorizontalAlignment = HorizontalAlignment.Left };
+                var choose = new Button { Content = "Подключения…", HorizontalAlignment = HorizontalAlignment.Left };
                 choose.Click += (_, _) => SubscriptionsRequested?.Invoke();
                 var empty = new StackPanel { Spacing = 8, Margin = new Thickness(14, 12) };
-                empty.Children.Add(Label("Выберите подписки для показа лимитов", 12, palette.Text, wrap: true));
+                empty.Children.Add(Label("Виджет ищет установленные CLI с выполненным входом. Если сервис не подключился сам, откройте «Подключения».", 12, palette.Text, wrap: true));
                 empty.Children.Add(choose);
                 cards.Children.Add(new Border { Child = empty });
             }
@@ -747,7 +747,7 @@ namespace DesktopWidgets.Limits.App
         static string ProviderTitle(string id, string title) => id == "codex" && (string.IsNullOrEmpty(title) || title == "Codex")
             ? "GPT / Codex" : title ?? id;
 
-        static Control ProviderBadge(string id)
+        internal static Control ProviderBadge(string id)
         {
             IBrush fill = id switch
             {

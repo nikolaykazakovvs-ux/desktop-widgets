@@ -7,7 +7,7 @@ using DesktopWidgets.Limits.Menu;
 
 namespace DesktopWidgets.Limits.App
 {
-    public sealed record ProviderPreferences(bool Enabled, bool Visible, string Plan, string Url, string ProfileUrl);
+    public sealed record ProviderPreferences(bool Enabled, bool Visible, string Plan, string Url, string ProfileUrl, string Command = null);
 
     public sealed class StateStore
     {
@@ -121,6 +121,34 @@ namespace DesktopWidgets.Limits.App
 
         public bool IsProviderVisible(string id) => Preferences(id).Visible;
 
+        // Пользователь (или автоподключение) уже решил, собирать ли лимиты этого сервиса.
+        public bool HasProviderChoice(string id) => Json.Bool(Json.Get(values, "services." + id + ".enabled")).HasValue;
+
+        public string ProviderCommand(string id) => Json.Get(values, "services." + id + ".command") as string;
+
+        // Точечная запись: подключить/отключить сервисы и при необходимости путь к CLI ("" — убрать путь).
+        public bool TrySetProviders(IReadOnlyDictionary<string, bool?> enabled, bool automatic = false,
+            IReadOnlyDictionary<string, string> commands = null)
+        {
+            var draft = CurrentDocument();
+            var services = Copy(Json.Obj(Json.Get(values, "services")));
+            foreach (var id in enabled.Keys.Concat(commands?.Keys ?? Enumerable.Empty<string>()).Distinct(StringComparer.Ordinal))
+            {
+                services.TryGetValue(id, out var current);
+                var provider = Copy(Json.Obj(current));
+                if (enabled.TryGetValue(id, out var on) && on.HasValue)
+                {
+                    provider["enabled"] = on.Value;
+                    if (automatic && on.Value) provider["connectedBy"] = "auto";
+                    else provider.Remove("connectedBy");
+                }
+                if (commands != null && commands.TryGetValue(id, out var command)) SetText(provider, "command", command);
+                services[id] = provider;
+            }
+            draft["services"] = services;
+            return Write(draft) || Write(draft);   // первая запись после внешней правки перечитывает файл
+        }
+
         public void ApplyServiceSettings(ServiceConfig service, bool fixture = false)
         {
             var setting = Preferences(service.Id, fixture);
@@ -160,6 +188,8 @@ namespace DesktopWidgets.Limits.App
                 SetText(provider, "plan", setting.Plan);
                 SetText(provider, "url", UserLink(setting.Url));
                 SetText(provider, "profileUrl", UserLink(setting.ProfileUrl));
+                if (setting.Command != null) SetText(provider, "command", setting.Command);
+                if (!setting.Enabled) provider.Remove("connectedBy");
                 services[id] = provider;
             }
             draft["services"] = services;
