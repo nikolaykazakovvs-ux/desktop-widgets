@@ -91,17 +91,26 @@ namespace DesktopWidgets.Limits.Menu
         }
 
         // Текстовое меню (без кнопок в строке): шаг «− / +» превращается в две строки.
-        public static string StepLabel(string stepperLabel, string value, bool increase) =>
-            stepperLabel + " · " + value + (increase ? " — больше" : " — меньше");
+        public static string StepLabel(string stepperLabel, string value, bool increase)
+        {
+            return stepperLabel + " · " + value + (increase ? " — больше" : " — меньше");
+        }
 
-        public static string ThemeName(string mode) => mode == "dark" ? "тёмная" : mode == "light" ? "светлая" : "системная";
+        public static string ThemeName(string mode)
+        {
+            return mode == "dark" ? "тёмная" : mode == "light" ? "светлая" : "системная";
+        }
 
-        static WidgetMenuEntry Stepper(WidgetCommand command, string label, WidgetCommand less, WidgetCommand more) =>
-            new WidgetMenuEntry(command, label, true, null, Item(less, "Меньше"), Item(more, "Больше"));
+        static WidgetMenuEntry Stepper(WidgetCommand command, string label, WidgetCommand less, WidgetCommand more)
+        {
+            return new WidgetMenuEntry(command, label, true, null, Item(less, "Меньше"), Item(more, "Больше"));
+        }
 
-        static WidgetMenuEntry Item(WidgetCommand command, string label, params WidgetMenuEntry[] children) =>
-            new WidgetMenuEntry(command, label, false, null, children);
+        static WidgetMenuEntry Item(WidgetCommand command, string label, params WidgetMenuEntry[] children)
+        {
+            return new WidgetMenuEntry(command, label, false, null, children);
+        }
 
-        static WidgetMenuEntry Separator() => Item(WidgetCommand.Separator, null);
+        static WidgetMenuEntry Separator() { return Item(WidgetCommand.Separator, null); }
     }
 }

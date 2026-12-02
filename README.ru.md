@@ -1,18 +1,18 @@
 # Виджеты рабочего стола
 
-[English](README.md) · [Страница проекта](https://nikolaykazakovvs-ux.github.io/desktop-widgets/) · [Руководство по «Лимитам»](xplat/README.md) · [Релиз v0.4.0](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.4.0)
+[English](README.md) · [Страница проекта](https://nikolaykazakovvs-ux.github.io/desktop-widgets/) · [Руководство по «Лимитам»](xplat/README.md) · [Релиз v0.5.0 (macOS)](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.5.0)
 
 **«Лимиты нейросетей»** показывают расход подписок, сбросы, кредиты и активность Codex в Windows и macOS. **«Системные ресурсы»** — отдельный виджет для Windows с показаниями компьютера и журналом сети. Интерфейс обоих приложений на русском языке.
 
 ## Скачать и запустить
 
-В «Лимиты» v0.4.0 уже входят .NET и обновление из самого приложения. Скачайте архив для своего компьютера и распакуйте его.
+Для macOS вышли «Лимиты» v0.5.0: виджет сам подключает установленные CLI с выполненным входом, меню снова плоское, как в 1.1. Для Windows пока действует v0.4.0 — Windows-сборка 0.5.0 выйдет после приёмки на Windows, и установленный виджет предложит её сам. В «Лимиты» уже входят .NET и обновление из самого приложения. Скачайте архив для своего компьютера и распакуйте его.
 
 | Приложение | Загрузка | Как начать |
 | --- | --- | --- |
 | Лимиты v0.4.0 | [Windows x64](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.4.0/Limits-win-x64.zip) | Распакуйте **всё** содержимое архива в постоянную папку и откройте `LimitsXplat.exe`. Если у вас есть классический WPF-виджет и вы хотите перенести настройки, сначала выполните команду переноса ниже. |
-| Лимиты v0.4.0 | [macOS · Apple Silicon](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.4.0/Limits-osx-arm64.zip) | Перенесите `Лимиты.app` в «Программы» и откройте через Finder. |
-| Лимиты v0.4.0 | [macOS · Intel](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.4.0/Limits-osx-x64.zip) | Перенесите `Лимиты.app` в «Программы» и откройте через Finder. |
+| Лимиты v0.5.0 | [macOS · Apple Silicon](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.0/Limits-osx-arm64.zip) | Перенесите `Лимиты.app` в «Программы» и откройте через Finder. |
+| Лимиты v0.5.0 | [macOS · Intel](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.0/Limits-osx-x64.zip) | Перенесите `Лимиты.app` в «Программы» и откройте через Finder. |
 
 У приложения для Mac подпись ad hoc без нотаризации Apple. Исполняемый файл для Windows без цифровой подписи. Контрольные суммы лежат в `SHA256SUMS.txt` на [странице релиза v0.4.0](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.4.0). Приложение для Mac запускайте из «Программ», а не из загрузок: из «переселённого» системой приложения обновление не выполняется.
 
