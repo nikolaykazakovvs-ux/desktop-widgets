@@ -1,18 +1,18 @@
 # Desktop Widgets
 
-[Русский](README.ru.md) · [Project page](https://nikolaykazakovvs-ux.github.io/desktop-widgets/) · [AI Limits guide](xplat/README.md) · [Release v0.4.0](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.4.0)
+[Русский](README.ru.md) · [Project page](https://nikolaykazakovvs-ux.github.io/desktop-widgets/) · [AI Limits guide](xplat/README.md) · [Release v0.5.0 (macOS)](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.5.0)
 
 **AI Limits** shows subscription usage, resets, credits and Codex token activity on Windows and macOS. **System Resources** is a separate Windows widget for hardware readings and network history. Both have a Russian-language interface.
 
 ## Download and run
 
-AI Limits v0.4.0 includes the .NET runtime and updates itself from inside the application. Choose the archive for your machine and extract it.
+AI Limits v0.5.0 is out for macOS: the widget connects installed, signed-in provider CLIs by itself and the menu is flat again, as in 1.1. Windows stays on v0.4.0 for now; the Windows build of 0.5.0 follows after acceptance on Windows, and installed widgets will offer it. AI Limits includes the .NET runtime and updates itself from inside the application. Choose the archive for your machine and extract it.
 
 | Application | Download | Start |
 | --- | --- | --- |
 | AI Limits v0.4.0 | [Windows x64](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.4.0/Limits-win-x64.zip) | Extract **all** files into a permanent folder and open `LimitsXplat.exe`. For an existing classic WPF installation, see the migration instructions below before the first launch. |
-| AI Limits v0.4.0 | [macOS · Apple Silicon](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.4.0/Limits-osx-arm64.zip) | Move `Лимиты.app` to Applications and open it in Finder. |
-| AI Limits v0.4.0 | [macOS · Intel](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.4.0/Limits-osx-x64.zip) | Move `Лимиты.app` to Applications and open it in Finder. |
+| AI Limits v0.5.0 | [macOS · Apple Silicon](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.0/Limits-osx-arm64.zip) | Move `Лимиты.app` to Applications and open it in Finder. |
+| AI Limits v0.5.0 | [macOS · Intel](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.0/Limits-osx-x64.zip) | Move `Лимиты.app` to Applications and open it in Finder. |
 
 The Mac bundles carry an ad hoc signature and have no Apple notarization. The Windows executable is unsigned. Checksums are in `SHA256SUMS.txt` on the [v0.4.0 release](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.4.0). Run the Mac app from Applications, not from Downloads: an update from a translocated app is refused.
 
@@ -78,7 +78,7 @@ On 18 October 2026, the optional helper was installed on a real Windows host usi
 
 ### Windows and macOS · v0.4.0
 
-Open **«Подписки…»** and enable the providers you use. A fresh install starts with every source off. Each provider needs a compatible local CLI or supported local source and its own account session. Kimi reads the **Kimi Code CLI** session. If the card shows «Войти в Kimi Code», use that button to sign in.
+On first start the widget finds installed provider CLIs that are already signed in and connects them automatically. **«Подключения и подписки…»** (Connections) shows each provider's status and offers sign-in, a CLI path picker and a rescan. Kimi reads the **Kimi Code CLI** session. If the card shows «Войти в Kimi Code», use that button to sign in.
 
 The header switches between **tabs** (one card at a time) and a **feed** of separate cards. Hovering over the tray or menu bar icon opens a second view while the desktop widget keeps its position, selection and visibility. Codex displays seven-day account activity and available free resets when reported. Viewing the reset count is read-only.
 

@@ -41,14 +41,19 @@ def inventory(root, output, rid, number):
     write_json(output, dict(product="limits-xplat", version=number, rid=rid, files=files))
 
 
-def release(directory, tag):
+def release(directory, tag, rids=RIDS):
+    """Manifest for the platforms published under this tag. A staged release starts with some platforms
+    (for example macOS) and is completed later by rerunning with every platform: published archives are
+    verified again byte for byte, so their hashes stay the same."""
     import jsonschema
+    if not rids or any(rid not in RIDS for rid in rids) or len(set(rids)) != len(rids):
+        raise ValueError(f"Unknown or repeated platforms: {rids}")
     number = version()
     if tag != "v" + number or not re.fullmatch(r"(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}", number):
         raise ValueError(f"Release tag {tag} differs from stable project version v{number}")
     assets = {}
     sums = []
-    for rid in RIDS:
+    for rid in rids:
         name = f"Limits-{rid}.zip"
         archive = directory / name
         # macOS ditto stores entry names in UTF-8 without setting the UTF-8 flag; without the explicit
@@ -99,10 +104,11 @@ if __name__ == "__main__":
     rel = sub.add_parser("release")
     rel.add_argument("directory", type=Path)
     rel.add_argument("tag")
+    rel.add_argument("--rids", default=",".join(RIDS), help="comma-separated platforms to publish (staged release)")
     args = parser.parse_args()
     if args.action == "version":
         print(version())
     elif args.action == "inventory":
         inventory(args.root.resolve(), args.output.resolve(), args.rid, args.version)
     else:
-        release(args.directory, args.tag)
+        release(args.directory, args.tag, tuple(r for r in args.rids.split(",") if r))

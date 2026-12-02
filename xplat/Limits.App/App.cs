@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
@@ -100,6 +101,8 @@ namespace DesktopWidgets.Limits.App
                 Tray?.Dispose();
             };
             Controller.Start();
+            // Новое устройство: уже установленные и авторизованные CLI подключаются без участия пользователя.
+            _ = DiscoverOnStartAsync();
             InitializeUpdates(o, paths, desktop);
             if (o.SelfTestDir != null) _ = SelfTest.RunAsync(this, o, desktop);
             base.OnFrameworkInitializationCompleted();
@@ -184,12 +187,23 @@ namespace DesktopWidgets.Limits.App
             if (startNewProvider) _ = Controller.RefreshAsync();
         }
 
+        async Task DiscoverOnStartAsync()
+        {
+            try
+            {
+                var results = await Controller.DiscoverAsync(State);
+                if (results.Count > 0) Avalonia.Threading.Dispatcher.UIThread.Post(ApplySettings);
+            }
+            catch (Exception ex) { Controller.Log.Write("Поиск CLI: " + ex.GetType().Name); }
+        }
+
         void OpenSettings(bool subscriptions)
         {
             DismissPreview(true);
             if (settings != null) { settings.SelectTab(subscriptions); settings.Activate(); return; }
             settings = new SettingsWindow(State, Controller.DefaultServices, Controller.Last, ApplySettings,
-                subscriptions, Program.Options.RefreshSeconds, () => Controller.Publisher.Sink.LastError);
+                subscriptions, Program.Options.RefreshSeconds, () => Controller.Publisher.Sink.LastError,
+                Program.Options.FixtureUsage == null ? Controller : null, LoginAsync);
             settings.Closed += (_, __) => settings = null;
             if (Card.IsVisible) _ = settings.ShowDialog(Card);
             else settings.Show();

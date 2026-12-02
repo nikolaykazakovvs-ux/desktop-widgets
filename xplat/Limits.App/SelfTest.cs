@@ -309,6 +309,10 @@ namespace DesktopWidgets.Limits.App
                 int idle = Math.Max(5, o.SelfTestSeconds);
                 var idleWatch = Stopwatch.StartNew();
                 while (idleWatch.Elapsed.TotalSeconds < idle) await Task.Delay(1000);
+                // 8. Вид после подключения CLI: карточка, меню, окно «Подключения»
+                SaveScreenshot(card, Path.Combine(o.SelfTestDir, "card-connected.png"));
+                if (!o.UpdateProbe) await app.CaptureUiAsync(o.SelfTestDir);
+                report["connected_services"] = app.Controller.Services.Select(s => s.Id).ToArray();
                 GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
                 await Task.Delay(1000);
                 memory.Add(Mem("idle_after_gc"));

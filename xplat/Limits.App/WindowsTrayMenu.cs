@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using DesktopWidgets.Limits.Menu;
@@ -16,27 +17,31 @@ namespace DesktopWidgets.Limits.App
             trayMenuOpen = true;
             DismissPreview(true);
             var registration = LoginRegistration();
+            var commands = new List<WidgetMenuEntry>();   // идентификатор пункта = номер в списке + 1
             nint Build(WidgetMenuEntry[] entries)
             {
                 nint menu = CreatePopupMenu();
                 if (menu == 0) throw new Win32Exception();
                 try
                 {
-                    foreach (var entry in entries)
-                    {
-                        var (label, check, enabled) = MenuState(entry, registration);
-                        bool submenu = entry.Children.Length > 0;
-                        nint value = submenu ? Build(entry.Children) : (int)entry.Command + 1;
-                        uint flags = entry.Command == WidgetCommand.Separator ? 0x800u : 0u;
-                        if (!enabled) flags |= 1; // MF_GRAYED
-                        if (check == true) flags |= 8;
-                        if (submenu) flags |= 0x10;
-                        if (!AppendMenu(menu, flags, value, label))
+                    foreach (var parent in entries)
+                        foreach (var (entry, _, label) in NativeRows(parent, registration))
                         {
-                            if (submenu) DestroyMenu(value);
-                            throw new Win32Exception();
+                            var (_, check, enabled) = MenuState(entry, registration);
+                            bool submenu = entry.Children.Length > 0;
+                            nint value = 0;
+                            if (submenu) value = Build(entry.Children);
+                            else if (entry.Command != WidgetCommand.Separator) { commands.Add(entry); value = commands.Count; }
+                            uint flags = entry.Command == WidgetCommand.Separator ? 0x800u : 0u;
+                            if (!enabled) flags |= 1; // MF_GRAYED
+                            if (check == true) flags |= 8;
+                            if (submenu) flags |= 0x10;
+                            if (!AppendMenu(menu, flags, value, label))
+                            {
+                                if (submenu) DestroyMenu(value);
+                                throw new Win32Exception();
+                            }
                         }
-                    }
                     return menu;
                 }
                 catch { DestroyMenu(menu); throw; }
@@ -61,7 +66,8 @@ namespace DesktopWidgets.Limits.App
                 lastInteraction = Environment.TickCount64;
                 DismissPreview(true);
             }
-            if (command > 0) ExecuteTrayCommand((WidgetCommand)(command - 1), shownAtOpen);
+            if (command > 0 && command <= commands.Count)
+                ExecuteTrayCommand(commands[command - 1].Command, shownAtOpen, commands[command - 1].Argument);
         }
 
         [DllImport("user32.dll", SetLastError = true)] static extern nint CreatePopupMenu();

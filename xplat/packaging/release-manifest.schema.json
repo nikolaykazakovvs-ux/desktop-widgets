@@ -31,11 +31,6 @@
     },
     "assets": {
       "type": "object",
-      "required": [
-        "win-x64",
-        "osx-arm64",
-        "osx-x64"
-      ],
       "additionalProperties": false,
       "properties": {
         "win-x64": {
@@ -122,7 +117,8 @@
             }
           }
         }
-      }
+      },
+      "minProperties": 1
     }
   }
 }
