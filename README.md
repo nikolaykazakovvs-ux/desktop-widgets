@@ -93,7 +93,7 @@ The header switches between **tabs** (one card at a time) and a **feed** of sepa
 
 Integrity is verified by SHA-256 only. The new build must pass an isolated self-test before it replaces the old one, and a failed start rolls back to the previous version. [Update details](xplat/README.md#обновление).
 
-**Migrating from the classic WPF edition (Windows).** Exit the classic widget with «Завершить работу», then run the following command from the extracted folder of the new edition **before its first launch**. Replace the path with the folder that holds the classic `config.json` or `state.json`.
+**Migrating from the classic WPF edition (Windows).** Exit the classic widget with «Выход», then run the following command from the extracted folder of the new edition **before its first launch**. Replace the path with the folder that holds the classic `config.json` or `state.json`.
 
 ```powershell
 .\LimitsXplat.exe --import-wpf-settings "<classic widget folder>"
