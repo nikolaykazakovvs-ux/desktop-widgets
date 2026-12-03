@@ -276,7 +276,8 @@ jobs:
           if view.returncode == 0:
               found = json.loads(view.stdout)
               if found["isDraft"]:
-                  sys.exit(f"{tag} is a draft, probably left by an interrupted run; publish or delete it by hand")
+                  sys.exit(f"{tag} is a draft, probably left by an interrupted run that may not have uploaded every archive; "
+                           "delete it by hand and start the run again")
               exists, names = True, {asset["name"] for asset in found["assets"]}
           elif "release not found" in view.stderr:
               exists, names = False, set()
