@@ -4,7 +4,7 @@ This is an alpha project under the [MIT License](LICENSE). It ships cross-platfo
 
 ## Useful bug reports
 
-Include the operating system and architecture, the widget and edition affected (AI Limits 0.4.0 `xplat`, classic WPF 1.1.0 or System Resources), a minimal reproduction, expected/actual behavior and the exact source revision or release tag. For providers, include the CLI version and a **redacted structure**, not the full authenticated response. Distinguish fresh, stale and missing data. Hardware reports should name the sensor source and whether optional monitoring software was installed. For an update problem, add the application version and the last lines of `updates/update.log` from the profile directory after redacting paths.
+Include the operating system and architecture, the widget, edition and version affected (AI Limits `xplat` 0.5.0, classic WPF 1.1.0 or System Resources), a minimal reproduction, expected/actual behavior and the exact source revision or release tag. For providers, include the CLI version and a **redacted structure**, not the full authenticated response. Distinguish fresh, stale and missing data. Hardware reports should name the sensor source and whether optional monitoring software was installed. For an update problem, add the application version and the last lines of `updates/update.log` from the profile directory after redacting paths.
 
 Never attach credentials, tokens, account files, `state.json`, raw logs, network journals or private executable paths without inspecting and redacting them first. Do not paste provider secrets into an issue. Report a suspected secret exposure privately to the repository owner through an available private channel.
 
@@ -95,6 +95,22 @@ Every `v*` tag starts this workflow, so tag releases of the other products in th
 3. CI builds `Limits-win-x64.zip`, `Limits-osx-arm64.zip` and `Limits-osx-x64.zip`, runs the tests and the GUI checks on all three platforms, then `xplat/scripts/release.py` verifies the tag against the version, the archive inventories and hashes, and writes `SHA256SUMS.txt` and `release-manifest.json`. A tag that differs from the version fails the job without publishing.
 4. The release job publishes the three archives, `SHA256SUMS.txt` and `release-manifest.json` immediately (not as a draft) under the title `Лимиты нейросетей vX.Y.Z — Windows и macOS`.
 5. Check that the workflow started for the tag, that the release has these five files and that the application finds it: **Updates → Check for updates** (menu «Обновления» → «Проверить обновления») in a build with a lower version. Integrity is checked only by SHA-256 (manifest, `SHA256SUMS.txt` and the inventory inside the archive); there is no code-signing key beyond that.
+
+### Staged release
+
+A release can start with some platforms and get the others later under the same tag, for example macOS first and Windows after acceptance on Windows. Clients of a platform that is not in the manifest yet keep their version and are not offered the release.
+
+1. Before pushing the tag, set the repository variable `LIMITS_RELEASE_PLATFORMS` to the first platforms, for example `osx-arm64,osx-x64`. Without the variable a tag publishes all three. The title of a new release names only the published systems.
+2. To add a platform, start the `Limits · Windows and macOS` workflow manually from `main` with `release_tag` set to the existing tag and `platforms` listing every platform the release must contain afterwards:
+
+   ```powershell
+   gh workflow run limits-cross-platform.yml --ref main -f release_tag=vX.Y.Z -f platforms=win-x64,osx-arm64,osx-x64
+   ```
+
+   The run must start from `main`. It resolves the tag to one commit, builds and tests that commit on all three platforms, and before publishing checks that the tag still points at it. The release itself is the reference for what is published: the job downloads the archives listed in its `release-manifest.json` (or in `SHA256SUMS.txt` if an interrupted run left no manifest), checks their hashes and reuses them byte for byte. It uploads only the new archives, then `SHA256SUMS.txt` and, last, `release-manifest.json`. An archive that the release holds but its manifest does not list is a leftover of an interrupted run: no updater uses it, and the run replaces it with its own build if that platform is requested, or stops otherwise. A run that would drop a published platform fails, a draft release stops the run (an interrupted run may leave a draft without some of its archives: delete it and start the run again), and a run with nothing new publishes nothing. Release jobs for one tag never overlap; GitHub cancels an older run still waiting for its turn, and such a run published nothing and only needs to be started again. Afterwards remove the variable and update the release title and notes by hand.
+
+   Tags before v0.5.0 carry a `release.py` without `--rids`, so for them the job can only publish all three platforms at once.
+3. Without CI the same result comes from `python xplat/scripts/release.py release <directory> vX.Y.Z` over the published archives plus the new one: published archives keep their hashes, so only the new archive, `SHA256SUMS.txt` and `release-manifest.json` are uploaded, in that order (`gh release upload … --clobber` for the last two).
 
 Not covered by CI and checked manually before announcing a release: elevation prompt when installing into a protected folder, first launch on a clean Mac under Gatekeeper, and an update from a really published release.
 

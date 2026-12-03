@@ -1,20 +1,20 @@
 # Desktop Widgets
 
-[Русский](README.ru.md) · [Project page](https://nikolaykazakovvs-ux.github.io/desktop-widgets/) · [AI Limits guide](xplat/README.md) · [Release v0.5.0 (macOS)](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.5.0)
+[Русский](README.ru.md) · [Project page](https://nikolaykazakovvs-ux.github.io/desktop-widgets/) · [AI Limits guide](xplat/README.md) · [Release v0.5.0](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.5.0)
 
 **AI Limits** shows subscription usage, resets, credits and Codex token activity on Windows and macOS. **System Resources** is a separate Windows widget for hardware readings and network history. Both have a Russian-language interface.
 
 ## Download and run
 
-AI Limits v0.5.0 is out for macOS: the widget connects installed, signed-in provider CLIs by itself and the menu is flat again, as in 1.1. Windows stays on v0.4.0 for now; the Windows build of 0.5.0 follows after acceptance on Windows, and installed widgets will offer it. AI Limits includes the .NET runtime and updates itself from inside the application. Choose the archive for your machine and extract it.
+AI Limits v0.5.0 is out for Windows and macOS: the widget connects installed, signed-in provider CLIs by itself and the menu is flat again, as in 1.1. An installed 0.4.0 offers the update by itself. AI Limits includes the .NET runtime and updates itself from inside the application. Choose the archive for your machine and extract it.
 
 | Application | Download | Start |
 | --- | --- | --- |
-| AI Limits v0.4.0 | [Windows x64](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.4.0/Limits-win-x64.zip) | Extract **all** files into a permanent folder and open `LimitsXplat.exe`. For an existing classic WPF installation, see the migration instructions below before the first launch. |
+| AI Limits v0.5.0 | [Windows x64](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.0/Limits-win-x64.zip) | Extract **all** files into a permanent folder and open `LimitsXplat.exe`. For an existing classic WPF installation, see the migration instructions below before the first launch. |
 | AI Limits v0.5.0 | [macOS · Apple Silicon](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.0/Limits-osx-arm64.zip) | Move `Лимиты.app` to Applications and open it in Finder. |
 | AI Limits v0.5.0 | [macOS · Intel](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.0/Limits-osx-x64.zip) | Move `Лимиты.app` to Applications and open it in Finder. |
 
-The Mac bundles carry an ad hoc signature and have no Apple notarization. The Windows executable is unsigned. Checksums are in `SHA256SUMS.txt` on the [v0.4.0 release](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.4.0). Run the Mac app from Applications, not from Downloads: an update from a translocated app is refused.
+The Mac bundles carry an ad hoc signature and have no Apple notarization. The Windows executable is unsigned. Checksums are in `SHA256SUMS.txt` on the [v0.5.0 release](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.5.0). Run the Mac app from Applications, not from Downloads: an update from a translocated app is refused.
 
 The classic WPF editions require Windows 10/11 x64 and .NET Framework 4.8.
 
@@ -76,7 +76,7 @@ On 18 October 2026, the optional helper was installed on a real Windows host usi
 
 ## AI Limits
 
-### Windows and macOS · v0.4.0
+### Windows and macOS · v0.5.0
 
 On first start the widget finds installed provider CLIs that are already signed in and connects them automatically. **«Подключения и подписки…»** (Connections) shows each provider's status and offers sign-in, a CLI path picker and a rescan. Kimi reads the **Kimi Code CLI** session. If the card shows «Войти в Kimi Code», use that button to sign in.
 
@@ -84,7 +84,7 @@ The header switches between **tabs** (one card at a time) and a **feed** of sepa
 
 ![Actual macOS tabs with GPT / Codex selected, displaying fixture data](docs/images/limits-tabs-fixture.png)
 
-**Updating.** Versions 0.3.x had no in-app update, so install 0.4.0 once by hand: on Windows exit the widget with «Завершить работу» and extract the new archive over the old folder or into a new one; on macOS exit it and replace `Лимиты.app` in Applications. Settings stay in the profile folder. From then on open **«Обновления»** in the tray or menu-bar menu, or in the card menu «⋯»:
+**Updating.** Versions 0.3.x had no in-app update, so install the current version once by hand: on Windows exit the widget with «Завершить работу» and extract the new archive over the old folder or into a new one; on macOS exit it and replace `Лимиты.app` in Applications. Settings stay in the profile folder. From then on open **«Обновления»** in the tray or menu-bar menu, or in the card menu «⋯»:
 
 - **«Проверить обновления»** and **«Установить обновление»** look for and install a newer stable release of the repository;
 - **«Обновить из архива…»** installs a local ZIP (put `release-manifest.json` or `SHA256SUMS.txt` next to it, otherwise the SHA-256 is shown for confirmation); the command-line equivalent is `--apply-update-zip <archive>` with `--sha256 <hash>` when no such file is present;
@@ -93,7 +93,7 @@ The header switches between **tabs** (one card at a time) and a **feed** of sepa
 
 Integrity is verified by SHA-256 only. The new build must pass an isolated self-test before it replaces the old one, and a failed start rolls back to the previous version. [Update details](xplat/README.md#обновление).
 
-**Migrating from the classic WPF edition (Windows).** Exit the classic widget with «Завершить работу», then run the following command from the extracted v0.4.0 folder **before its first launch**. Replace the path with the folder that holds the classic `config.json` or `state.json`.
+**Migrating from the classic WPF edition (Windows).** Exit the classic widget with «Выход», then run the following command from the extracted folder of the new edition **before its first launch**. Replace the path with the folder that holds the classic `config.json` or `state.json`.
 
 ```powershell
 .\LimitsXplat.exe --import-wpf-settings "<classic widget folder>"
@@ -122,7 +122,7 @@ Actual application interface; demo data. No personal account snapshot is shown.
 
 ## Data and privacy
 
-AI Limits v0.4.0 writes `quotas-snapshot.json` (contract 1.0.0, same observations as the cards) to the canonical telemetry directory that the classic widget uses, with the same `source_id` (`limits-widget`): `%LOCALAPPDATA%\DesktopWidgets\telemetry\quotas-snapshot.json` on Windows and `~/Library/Application Support/DesktopWidgets/telemetry/quotas-snapshot.json` on macOS. Only one widget writes at a time; the other waits. Settings, `widget.log` and the update log (`updates/update.log`) are kept in the separate profile `<Root>/limits-xplat`. A provider value without a confirmed observation time remains unknown in quota telemetry. [Snapshot details](xplat/README.md#снимок-квот).
+AI Limits v0.4.0 and later write `quotas-snapshot.json` (contract 1.0.0, same observations as the cards) to the canonical telemetry directory that the classic widget uses, with the same `source_id` (`limits-widget`): `%LOCALAPPDATA%\DesktopWidgets\telemetry\quotas-snapshot.json` on Windows and `~/Library/Application Support/DesktopWidgets/telemetry/quotas-snapshot.json` on macOS. Only one widget writes at a time; the other waits. Settings, `widget.log` and the update log (`updates/update.log`) are kept in the separate profile `<Root>/limits-xplat`. A provider value without a confirmed observation time remains unknown in quota telemetry. [Snapshot details](xplat/README.md#снимок-квот).
 
 The classic WPF editions store settings and journals beside the applications. AI Limits 1.1.0 also publishes a private `%LOCALAPPDATA%\DesktopWidgets\telemetry\quotas-snapshot.json` (contract 1.0.0, current user only); the Resources source on `main` adds `hardware-snapshot.json` there, which the released Resources 1.1.1 does not include yet. Resources probes its configured ping host, reads the protected local sensor file and can query independently configured external sensors; limits queries explicitly enabled sources. Exports can include device/process/adapter names, paths and activity history. Inspect and redact before sharing. Personal configuration, account data and logs are excluded from the repository and public archives.
 
@@ -130,7 +130,7 @@ The project page is static HTML, without analytics, account queries or external 
 
 ## Widgets Bridge
 
-The Windows WPF producers and AI Limits 0.4.0 (Windows and macOS) publish private local snapshots in the canonical `<Root>/telemetry` directory (`%LOCALAPPDATA%\DesktopWidgets\telemetry` on Windows, `~/Library/Application Support/DesktopWidgets/telemetry` on macOS; contract 1.0.0; the optional `api_limits` extension is described in the contract documents). **Widgets Bridge** (`widgets-bridge`, source in `telemetry/`) reads these snapshots, checks the contract and freshness, and gives verified facts to AI agents through the command line (`widgets-bridge facts --json`) or MCP (Model Context Protocol). It only reads published snapshots: it does not query providers or the system and does not choose executors. It is installed from `telemetry/packaging` (`Install-Bridge.ps1`; the optional `-RegisterClients` flag adds the MCP server to detected clients: Claude Code, Codex, Kimi Code, Antigravity); see the [installation guide](docs/ai-telemetry-installation.md) for supported platforms and verification. It is not part of the prebuilt releases yet; installation has been verified in an isolated directory only.
+The Windows WPF producers and AI Limits 0.4.0 and later (Windows and macOS) publish private local snapshots in the canonical `<Root>/telemetry` directory (`%LOCALAPPDATA%\DesktopWidgets\telemetry` on Windows, `~/Library/Application Support/DesktopWidgets/telemetry` on macOS; contract 1.0.0; the optional `api_limits` extension is described in the contract documents). **Widgets Bridge** (`widgets-bridge`, source in `telemetry/`) reads these snapshots, checks the contract and freshness, and gives verified facts to AI agents through the command line (`widgets-bridge facts --json`) or MCP (Model Context Protocol). It only reads published snapshots: it does not query providers or the system and does not choose executors. It is installed from `telemetry/packaging` (`Install-Bridge.ps1`; the optional `-RegisterClients` flag adds the MCP server to detected clients: Claude Code, Codex, Kimi Code, Antigravity); see the [installation guide](docs/ai-telemetry-installation.md) for supported platforms and verification. It is not part of the prebuilt releases yet; installation has been verified in an isolated directory only.
 
 ## Developers
 
