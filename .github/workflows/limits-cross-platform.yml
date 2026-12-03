@@ -18,6 +18,17 @@ on:
       - 'telemetry/**'
       - 'windows/limits-widget/src/Credits.cs'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing tag vX.Y.Z to build and publish (empty: build and test the selected branch only)'
+        required: false
+        default: ''
+        type: string
+      platforms:
+        description: 'Platforms the release must contain after this run, comma-separated'
+        required: false
+        default: 'win-x64,osx-arm64,osx-x64'
+        type: string
 
 permissions:
   contents: read
@@ -43,6 +54,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # A manual release run builds the tagged commit, not the branch the run was started from.
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
@@ -173,15 +186,31 @@ jobs:
           path: ${{ runner.temp }}/limits-selftest
           if-no-files-found: ignore
 
+  # Publishes a tag push, or a manual run with release_tag. A release can be staged: the first run publishes some
+  # platforms (tag push: repository variable LIMITS_RELEASE_PLATFORMS, default all three), a later manual run on the
+  # same tag adds the rest. Archives already in the release are downloaded and reused byte for byte, never rebuilt
+  # or replaced; the manifest and SHA256SUMS.txt are regenerated for the whole set. The publishing logic lives here,
+  # not in xplat/scripts, because this job checks out the tag and older tags do not have newer scripts.
   release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
     needs: limits
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    concurrency:
+      group: limits-release-${{ inputs.release_tag || github.ref_name }}
+      cancel-in-progress: false
+    env:
+      TAG: ${{ inputs.release_tag || github.ref_name }}
+      PLATFORMS: ${{ inputs.platforms || vars.LIMITS_RELEASE_PLATFORMS || 'win-x64,osx-arm64,osx-x64' }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -190,14 +219,97 @@ jobs:
         with:
           pattern: Limits-*
           merge-multiple: true
-          path: dist
+          path: built
+      - name: Collect published and new archives
+        shell: python
+        run: |
+          import hashlib, json, os, pathlib, re, shutil, subprocess, sys
+
+          RIDS = ("win-x64", "osx-arm64", "osx-x64")
+          tag = os.environ["TAG"]
+          wanted = [rid for rid in os.environ["PLATFORMS"].replace(" ", "").split(",") if rid]
+          if not re.fullmatch(r"v(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}", tag):
+              sys.exit(f"Not a stable release tag: {tag}")
+          if not wanted or any(rid not in RIDS for rid in wanted) or len(set(wanted)) != len(wanted):
+              sys.exit(f"Unknown or repeated platforms: {wanted}")
+
+          view = subprocess.run(["gh", "release", "view", tag, "--json", "assets"], capture_output=True, text=True)
+          if view.returncode == 0:
+              exists, names = True, {asset["name"] for asset in json.loads(view.stdout)["assets"]}
+          elif "release not found" in view.stderr:
+              exists, names = False, set()
+          else:
+              sys.exit(view.stderr)
+
+          published = [rid for rid in RIDS if f"Limits-{rid}.zip" in names]
+          dropped = [rid for rid in published if rid not in wanted]
+          if dropped:
+              sys.exit(f"{tag} already publishes {dropped}; a published platform cannot be removed from its manifest")
+          dist = pathlib.Path("dist")
+          dist.mkdir()
+          kept = {}
+          if published:
+              if "release-manifest.json" not in names:
+                  sys.exit(f"{tag} has archives but no release-manifest.json to check them against")
+              patterns = ["--pattern", "release-manifest.json"]
+              for rid in published:
+                  patterns += ["--pattern", f"Limits-{rid}.zip"]
+              subprocess.run(["gh", "release", "download", tag, "--dir", "published", *patterns], check=True)
+              manifest = json.loads(pathlib.Path("published/release-manifest.json").read_text(encoding="utf-8"))
+              for rid in published:
+                  archive = pathlib.Path("published") / f"Limits-{rid}.zip"
+                  entry = manifest.get("assets", {}).get(rid) or {}
+                  sha256 = hashlib.sha256(archive.read_bytes()).hexdigest()
+                  if (entry.get("sha256"), entry.get("sizeBytes")) != (sha256, archive.stat().st_size):
+                      sys.exit(f"Published {archive.name} differs from the published manifest")
+                  kept[rid] = sha256
+                  shutil.copyfile(archive, dist / archive.name)
+          new = [rid for rid in wanted if rid not in published]
+          for rid in new:
+              built = pathlib.Path("built") / f"Limits-{rid}.zip"
+              if not built.is_file():
+                  sys.exit(f"No built archive for {rid}")
+              shutil.copyfile(built, dist / built.name)
+
+          pathlib.Path("kept.json").write_text(json.dumps(kept), encoding="utf-8")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"RELEASE_EXISTS={str(exists).lower()}\n")
+              env.write("RELEASE_RIDS=" + ",".join(wanted) + "\n")
+              env.write("NEW_ARCHIVES=" + " ".join(f"Limits-{rid}.zip" for rid in new) + "\n")
+          print(f"{tag}: release exists={exists}; kept {published or 'nothing'}; new {new or 'nothing'}")
       - name: Verify tag and generate release manifest
         run: |
           python -m pip install --disable-pip-version-check -r telemetry/tests/requirements.txt
-          python xplat/scripts/release.py release dist "$GITHUB_REF_NAME"
+          python xplat/scripts/release.py release dist "$TAG" --rids "$RELEASE_RIDS"
       - name: Publish verified archives
-        env:
-          GH_TOKEN: ${{ github.token }}
+        shell: python
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Лимиты нейросетей $GITHUB_REF_NAME — Windows и macOS" \
-            --generate-notes dist/Limits-win-x64.zip dist/Limits-osx-arm64.zip dist/Limits-osx-x64.zip dist/SHA256SUMS.txt dist/release-manifest.json
+          import json, os, pathlib, subprocess, sys
+
+          tag = os.environ["TAG"]
+          new = os.environ["NEW_ARCHIVES"].split()
+          manifest = json.loads(pathlib.Path("dist/release-manifest.json").read_text(encoding="utf-8"))
+          for rid, sha256 in json.loads(pathlib.Path("kept.json").read_text(encoding="utf-8")).items():
+              if manifest["assets"][rid]["sha256"] != sha256:
+                  sys.exit(f"The manifest changed the hash of the published {rid} archive")
+
+          def gh(*args):
+              subprocess.run(["gh", "release", *args], check=True)
+
+          if os.environ["RELEASE_EXISTS"] != "true":
+              rids = set(manifest["assets"])
+              systems = " и ".join(name for name, present in (("Windows", "win-x64" in rids),
+                                                               ("macOS", bool(rids & {"osx-arm64", "osx-x64"}))) if present)
+              # gh keeps a release with attached files as a draft until every file is uploaded.
+              gh("create", tag, "--verify-tag", "--title", f"Лимиты нейросетей {tag} — {systems}", "--generate-notes",
+                 *[f"dist/{name}" for name in new], "dist/SHA256SUMS.txt", "dist/release-manifest.json")
+          elif not new:
+              print(f"::notice::{tag} already contains every requested platform; nothing was published")
+          else:
+              # Archives first and without --clobber, so a published archive is never replaced; the manifest last,
+              # so the in-app updater never sees a platform whose archive is not downloadable yet.
+              for name in new:
+                  gh("upload", tag, f"dist/{name}")
+              gh("upload", tag, "dist/SHA256SUMS.txt", "--clobber")
+              gh("upload", tag, "dist/release-manifest.json", "--clobber")
+              print(f"::notice::Added {' '.join(new)} to {tag}. Update the release title and notes by hand.")
