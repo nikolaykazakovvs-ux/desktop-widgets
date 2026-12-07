@@ -19,19 +19,50 @@ namespace ResourcesWidget
             public string DeviceDesc;
         }
 
-        [ComImport, Guid("DCB00008-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        interface INetworkCostManager
+        // Network List Manager (netlistmgr.h): стоимость соединения читается для каждого сетевого подключения отдельно.
+        [ComImport, Guid("DCB00000-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+        interface INetworkListManager
         {
-            [PreserveSig]
-            int GetCost(out uint pCost, IntPtr pDestIPAddr);
-            [PreserveSig]
-            int GetDataPlanStatus(IntPtr pDataPlanStatus, IntPtr pDestIPAddr);
+            [return: MarshalAs(UnmanagedType.Interface)]
+            object GetNetworks(int flags);
+            [return: MarshalAs(UnmanagedType.Interface)]
+            object GetNetwork(Guid networkId);
+            IEnumNetworkConnections GetNetworkConnections();
+        }
+
+        [ComImport, Guid("DCB00006-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+        interface IEnumNetworkConnections
+        {
+            [PreserveSig] int get__NewEnum(out IntPtr newEnum);
+            [PreserveSig] int Next(uint count, out INetworkConnection connection, out uint fetched);
+            [PreserveSig] int Skip(uint count);
+            [PreserveSig] int Reset();
+            [PreserveSig] int Clone(out IntPtr clone);
+        }
+
+        [ComImport, Guid("DCB00005-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+        interface INetworkConnection
+        {
+            [PreserveSig] int GetNetwork(out IntPtr network);
+            [PreserveSig] int get_IsConnectedToInternet(out int value);
+            [PreserveSig] int get_IsConnected(out int value);
+            [PreserveSig] int GetConnectivity(out uint connectivity);
+            [PreserveSig] int GetConnectionId(out Guid id);
+            [PreserveSig] int GetAdapterId(out Guid id);
+            [PreserveSig] int GetDomainType(out int type);
+        }
+
+        [ComImport, Guid("DCB0000A-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface INetworkConnectionCost
+        {
+            [PreserveSig] int GetCost(out uint cost);
+            [PreserveSig] int GetDataPlanStatus(IntPtr status);
         }
 
         static readonly object CacheGate = new object();
         static readonly Dictionary<string, PnpEntry> PnpCache = new Dictionary<string, PnpEntry>(StringComparer.OrdinalIgnoreCase);
         static DateTime nextCostCheckUtc = DateTime.MinValue;
-        static bool cachedIsMetered;
+        static Dictionary<string, uint> cachedCosts = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
         static DateTime nextNetInterfaceCheckUtc = DateTime.MinValue;
         static string cachedGatewayIp;
         static string cachedGatewayAdapter;
@@ -46,6 +77,7 @@ namespace ResourcesWidget
                 case NetTransportKind.WifiHotspot: return "Раздача Wi-Fi";
                 case NetTransportKind.Wwan: return "Моб. сеть";
                 case NetTransportKind.VpnTunnel: return "VPN";
+                case NetTransportKind.Bluetooth: return "Bluetooth";
                 default: return "Сеть";
             }
         }
@@ -60,6 +92,7 @@ namespace ResourcesWidget
                 case NetTransportKind.WifiHotspot: return "hotspot";
                 case NetTransportKind.Wwan: return "wwan";
                 case NetTransportKind.VpnTunnel: return "vpn";
+                case NetTransportKind.Bluetooth: return "bluetooth";
                 default: return "";
             }
         }
@@ -75,6 +108,7 @@ namespace ResourcesWidget
                 case "hotspot": return NetTransportKind.WifiHotspot;
                 case "wwan": return NetTransportKind.Wwan;
                 case "vpn": return NetTransportKind.VpnTunnel;
+                case "bluetooth": return NetTransportKind.Bluetooth;
                 default: return NetTransportKind.Unknown;
             }
         }
@@ -97,13 +131,17 @@ namespace ResourcesWidget
             string pnp = pnpInstanceId ?? "";
             string svc = serviceName ?? "";
 
-            // 1. Мобильный модем (WWAN: SIM / eSIM)
-            if (ifType == 243 || ifType == 244 || physicalMedium == 8 || physicalMedium == 18)
+            // 1. Мобильный модем (WWAN: SIM / eSIM). Среда 18 (проводной WAN) мобильной сетью не считается.
+            if (ifType == 243 || ifType == 244 || physicalMedium == 8)
                 return NetTransportKind.Wwan;
 
             // 2. Туннель VPN
             if (IsVpnInterface(ifType, name, desc, svc))
                 return NetTransportKind.VpnTunnel;
+
+            // 2a. Bluetooth PAN (физическая среда 10, драйвер BthPan): это не кабель
+            if (physicalMedium == 10 || EqualsAny(svc, "BthPan") || Contains(desc, "Bluetooth"))
+                return NetTransportKind.Bluetooth;
 
             // 3. Wi-Fi (роутер или раздача с телефона, включая внешние USB Wi-Fi адаптеры)
             if (ifType == 71 || physicalMedium == 9 || physicalMedium == 1 || IsWirelessAdapter(name, desc, svc))
@@ -149,22 +187,16 @@ namespace ResourcesWidget
 
             if (Contains(desc, "Remote NDIS") || Contains(desc, "RNDIS") || Contains(desc, "UsbNcm") ||
                 Contains(desc, "CDC NCM") || Contains(desc, "Apple Mobile Device") || Contains(desc, "Android") ||
-                Contains(desc, "USB Tethering") || Contains(desc, "Internet Sharing Device"))
+                Contains(desc, "USB Tethering") || Contains(desc, "Internet Sharing Device") ||
+                Contains(desc, "iPhone") || Contains(desc, "iPad"))
                 return true;
 
             // Характерная скорость USB 2.0 High-Speed RNDIS в Windows (425 984 000 бит/с)
             if (linkBps == 425984000L)
                 return true;
 
-            if (pnp.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase))
-            {
-                // Отличить телефон по USB от обычного USB-RJ45 переходника (Realtek USB GbE / ASIX)
-                bool isUsbLanDongle = Contains(desc, "Realtek USB") || Contains(desc, "ASIX") ||
-                    Contains(desc, "GbE Family") || Contains(desc, "RTL8152") || Contains(desc, "RTL8153") ||
-                    Contains(desc, "RTL8156") || EqualsAny(svc, "rtux64w10", "rtu53cx22x64");
-                if (!isUsbLanDongle) return true;
-            }
-
+            // Любой другой USB-адаптер (USB-Ethernet любого производителя) модемом не считается:
+            // модемом определяются только известные драйверы и описания выше.
             return false;
         }
 
@@ -238,7 +270,7 @@ namespace ResourcesWidget
             info.AdapterGuid = guidStr;
 
             PnpEntry pnp = GetPnpEntry(guidStr);
-            bool metered = GetIsMetered();
+            bool metered = GetIsMetered(guidStr);
             info.IsMetered = metered;
 
             string gw = GetGateway(info.Name);
@@ -268,8 +300,29 @@ namespace ResourcesWidget
                 info.WifiSsid,
                 gw);
             info.TransportLabel = ToLabel(info.TransportKind);
-            info.RouteSignature = (info.AdapterGuid ?? info.Name ?? "") + "|" + (gw ?? "") + "|" + (info.IsVpn ? (info.VpnName ?? "1") : "0");
+            info.RouteSignature = BuildRouteSignature(info.AdapterGuid ?? info.Name, gw, info.IsVpn, info.VpnName, info.WifiSsid);
             info.TransportTip = BuildTransportTip(info, pnp);
+        }
+
+        // Ключ маршрута для кэша провайдера. Для Wi-Fi в ключ входит хеш имени сети (SSID), чтобы разные сети
+        // с одинаковым адресом шлюза не сливались; сам SSID на диск не попадает, только 32-битный хеш.
+        public static string BuildRouteSignature(string adapterId, string gatewayIp, bool isVpn, string vpnName, string wifiSsid)
+        {
+            string sig = (adapterId ?? "") + "|" + (gatewayIp ?? "") + "|" + (isVpn ? (vpnName ?? "1") : "0");
+            if (!string.IsNullOrEmpty(wifiSsid))
+                sig += "|s:" + HashText(wifiSsid);
+            return sig;
+        }
+
+        static string HashText(string text)
+        {
+            uint h = 2166136261u;   // FNV-1a
+            foreach (byte b in Encoding.UTF8.GetBytes(text))
+            {
+                h ^= b;
+                h *= 16777619u;
+            }
+            return h.ToString("x8");
         }
 
         static string BuildTransportTip(NetInfo info, PnpEntry pnp)
@@ -350,40 +403,78 @@ namespace ResourcesWidget
             }
         }
 
-        static bool GetIsMetered()
+        // Лимитность только для интерфейса с данным GUID: стоимость других подключений системы не влияет.
+        public static bool MeteredForAdapter(IDictionary<string, uint> costsByAdapter, string adapterGuid)
+        {
+            uint cost;
+            if (costsByAdapter == null || string.IsNullOrEmpty(adapterGuid) || !costsByAdapter.TryGetValue(adapterGuid, out cost)) return false;
+            // NLM_CONNECTION_COST_FIXED (2) | NLM_CONNECTION_COST_VARIABLE (4)
+            return (cost & 0x6u) != 0;
+        }
+
+        static bool GetIsMetered(string adapterGuid)
         {
             DateTime now = DateTime.UtcNow;
-            if (now < nextCostCheckUtc) return cachedIsMetered;
-            nextCostCheckUtc = now.AddSeconds(10);
+            if (now >= nextCostCheckUtc)
+            {
+                nextCostCheckUtc = now.AddSeconds(10);
+                cachedCosts = ReadConnectionCosts();
+            }
+            return MeteredForAdapter(cachedCosts, adapterGuid);
+        }
+
+        // Стоимость каждого сетевого подключения Windows, ключ — GUID адаптера (формат "B", заглавные).
+        static Dictionary<string, uint> ReadConnectionCosts()
+        {
+            var result = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 Type nlmType = Type.GetTypeFromCLSID(new Guid("DCB00C01-570F-4A9B-8D69-199FDBA5723B"));
-                if (nlmType != null)
+                if (nlmType == null) return result;
+                object nlm = Activator.CreateInstance(nlmType);
+                try
                 {
-                    object nlm = Activator.CreateInstance(nlmType);
+                    var list = nlm as INetworkListManager;
+                    if (list == null) return result;
+                    var connections = list.GetNetworkConnections();
+                    if (connections == null) return result;
                     try
                     {
-                        var costMgr = nlm as INetworkCostManager;
-                        if (costMgr != null)
+                        INetworkConnection conn;
+                        uint fetched;
+                        while (connections.Next(1, out conn, out fetched) == 0 && fetched == 1 && conn != null)
                         {
-                            uint cost;
-                            if (costMgr.GetCost(out cost, IntPtr.Zero) == 0)
+                            try
                             {
-                                // NLM_CONNECTION_COST_FIXED (2) | NLM_CONNECTION_COST_VARIABLE (4)
-                                cachedIsMetered = (cost & 0x6u) != 0;
+                                Guid adapterId;
+                                var costIf = conn as INetworkConnectionCost;
+                                uint cost;
+                                if (costIf != null && conn.GetAdapterId(out adapterId) == 0 && costIf.GetCost(out cost) == 0)
+                                    result[adapterId.ToString("B").ToUpperInvariant()] = cost;
+                            }
+                            catch
+                            {
+                            }
+                            finally
+                            {
+                                Marshal.ReleaseComObject(conn);
                             }
                         }
                     }
                     finally
                     {
-                        Marshal.FinalReleaseComObject(nlm);
+                        Marshal.ReleaseComObject(connections);
                     }
+                }
+                finally
+                {
+                    Marshal.FinalReleaseComObject(nlm);
                 }
             }
             catch
             {
             }
-            return cachedIsMetered;
+            return result;
         }
 
         static string GetGateway(string adapterName)

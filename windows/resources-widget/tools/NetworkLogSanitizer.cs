@@ -64,6 +64,7 @@ namespace ResourcesWidgetSanitizer
             public string Text;
             public string Adapter;
             public int MaxPing;
+            public int WarnMs;   // порог высокого пинга из текста исходного события (0 — не указан)
             public bool HasRouterOk;
             public string GwIp;
             public int MergedCount = 1;
@@ -75,10 +76,18 @@ namespace ResourcesWidgetSanitizer
         }
 
         static readonly Regex RxLagPing = new Regex(@"Высокий пинг до\s+(\d+)\s*мс", RegexOptions.Compiled);
+        static readonly Regex RxLagWarn = new Regex(@"порог\s+(\d+)\s*мс", RegexOptions.Compiled);
         static readonly Regex RxGwIp = new Regex(@"\(([\d\.]+)\s+не отвечал\)", RegexOptions.Compiled);
         static readonly Regex RxTrailingAdapter = new Regex(@"\(([^()]+)\)\s*$", RegexOptions.Compiled);
 
+        // По умолчанию длинные отключения (down) не переклассифицируются в «сон» (resume).
         public static string Run(string logDir, string backupDir)
+        {
+            return Run(logDir, backupDir, false);
+        }
+
+        // convertLongDownsToResume — явный параметр: каждое down длительностью час и больше переписывается в resume.
+        public static string Run(string logDir, string backupDir, bool convertLongDownsToResume)
         {
             if (string.IsNullOrWhiteSpace(logDir))
                 throw new ArgumentException("LogDir must not be empty.", "logDir");
@@ -153,6 +162,7 @@ namespace ResourcesWidgetSanitizer
                 out outagesMergedCount,
                 out downsMergedCount,
                 out sleepDownsConverted,
+                convertLongDownsToResume,
                 out eventsModified,
                 out pendingEventsText);
 
@@ -545,6 +555,7 @@ namespace ResourcesWidgetSanitizer
             out int outagesMergedCount,
             out int downsMergedCount,
             out int sleepDownsConverted,
+            bool convertLongDownsToResume,
             out bool fileModified,
             out string pendingEventsText)
         {
@@ -580,6 +591,7 @@ namespace ResourcesWidgetSanitizer
                     Text = text,
                     Adapter = ExtractAdapter(text),
                     MaxPing = ExtractLagPing(text),
+                    WarnMs = ExtractLagWarn(text),
                     HasRouterOk = text.IndexOf("роутер отвечал", StringComparison.Ordinal) >= 0,
                     GwIp = ExtractGwIp(text)
                 };
@@ -589,10 +601,10 @@ namespace ResourcesWidgetSanitizer
             beforeCount = rawEvents.Count;
             sleepDownsConverted = 0;
 
-            // Step 4c: Convert multi-hour sleep/shutdown down episodes (>= 3600s) to resume (bad=0)
+            // Step 4c (только по явному параметру): down >= 3600 с → resume (bad=0). Сон от отключения по длительности не отличить.
             foreach (var e in rawEvents)
             {
-                if (e.Kind == "down" && (e.End - e.Start).TotalSeconds >= 3600.0)
+                if (convertLongDownsToResume && e.Kind == "down" && (e.End - e.Start).TotalSeconds >= 3600.0)
                 {
                     e.Kind = "resume";
                     e.Bad = false;
@@ -703,7 +715,9 @@ namespace ResourcesWidgetSanitizer
                             prev.End = candidateEnd;
                             if (l.MaxPing > prev.MaxPing) prev.MaxPing = l.MaxPing;
                             prev.MergedCount++;
-                            prev.Text = "Высокий пинг до " + prev.MaxPing.ToString(Inv) + Nbsp + "мс " + FmtDuration(prev.End - prev.Start) + " (порог 150" + Nbsp + "мс)";
+                            if (prev.WarnMs <= 0) prev.WarnMs = l.WarnMs;
+                            prev.Text = "Высокий пинг до " + prev.MaxPing.ToString(Inv) + Nbsp + "мс " + FmtDuration(prev.End - prev.Start)
+                                + (prev.WarnMs > 0 ? " (порог " + prev.WarnMs.ToString(Inv) + Nbsp + "мс)" : "");
                             lagsMergedCount++;
                             continue;
                         }
@@ -1062,6 +1076,16 @@ namespace ResourcesWidgetSanitizer
         {
             if (string.IsNullOrEmpty(text)) return 0;
             Match m = RxLagPing.Match(text);
+            int v;
+            if (m.Success && int.TryParse(m.Groups[1].Value, NumberStyles.Integer, Inv, out v))
+                return v;
+            return 0;
+        }
+
+        static int ExtractLagWarn(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return 0;
+            Match m = RxLagWarn.Match(text);
             int v;
             if (m.Success && int.TryParse(m.Groups[1].Value, NumberStyles.Integer, Inv, out v))
                 return v;

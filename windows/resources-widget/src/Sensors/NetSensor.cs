@@ -52,7 +52,7 @@ namespace ResourcesWidget
             return (long)rawSpeed;
         }
 
-        // Вычисляет безопасную разность байтов между тактами с отсечением скачков при (пере)подключении и смене скорости.
+        // Вычисляет безопасную разность байтов между тактами с отсечением скачков при (пере)подключении; смена скорости линка трафик не отбрасывает.
         public static long ComputeSafeDelta(
             long wasBytes,
             long nowBytes,
@@ -66,16 +66,26 @@ namespace ResourcesWidget
         {
             glitch = false;
             if (!wasUp || !isUp || wasUpTicks < 2 || seconds <= 0) return 0;
-            if (wasLinkBps != nowLinkBps) return 0;
             if (nowBytes < wasBytes) return 0;
             long delta = nowBytes - wasBytes;
             if (delta == 0) return 0;
             // Если скорость линка неизвестна (0), используется консервативный потолок 10 Гбит/с вместо 100 Гбит/с.
-            double effectiveLinkBps = nowLinkBps > 0 ? (double)nowLinkBps : 10e9;
+            // Скорость линка (Wi-Fi) может меняться между тактами: потолок считается по большей из двух скоростей.
+            long linkForLimit = Math.Max(wasLinkBps, nowLinkBps);
+            double effectiveLinkBps = linkForLimit > 0 ? (double)linkForLimit : 10e9;
             double limit = (effectiveLinkBps / 8.0) * seconds * 1.25 + 256 * 1024;
             if (delta <= limit) return delta;
             glitch = true;
             return 0;
+        }
+
+        // Счётчик тактов подряд в состоянии Up. Сбрасывается только при переходе Down→Up (и для нового адаптера);
+        // смена скорости линка (например, Wi-Fi) счётчик не трогает.
+        public static int NextUpTicks(bool hadPrevious, bool wasUp, int wasUpTicks, bool isUp)
+        {
+            if (!isUp) return 0;
+            if (hadPrevious && wasUp) return Math.Min(1000, wasUpTicks + 1);
+            return 1;
         }
 
         // Клэмпинг рассчитанной скорости (байт/с) к физической пропускной способности линка (linkBps / 8.0).
@@ -178,7 +188,7 @@ namespace ResourcesWidget
                     }
 
                     DateTime lastTrafficAt = (dRx + dTx > 0) ? nowUtc : (was != null ? was.LastTrafficAtUtc : DateTime.MinValue);
-                    int upTicks = isUp ? ((was != null && was.Up && was.LinkBps == linkBps) ? Math.Min(1000, was.UpTicks + 1) : 1) : 0;
+                    int upTicks = NextUpTicks(was != null, was != null && was.Up, was != null ? was.UpTicks : 0, isUp);
                     prev[luid] = new Counters
                     {
                         Rx = rx,

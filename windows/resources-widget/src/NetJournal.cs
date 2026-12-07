@@ -199,6 +199,7 @@ namespace ResourcesWidget
         DateTime resumeUntil = DateTime.MinValue;
         int fails, slow, lagOk;
         DateTime firstFail, firstSlow, lastLagEnd;
+        DateTime lastTickAt;   // время последнего учтённого такта: до него шли наблюдения перед паузой
         NetEvent outage, lag;
         double lagMax;
         int outageGwFails, outageGwOk;
@@ -319,8 +320,8 @@ namespace ResourcesWidget
                         // Проснулись после сна или долгой паузы: не считать переподключение адаптера за аварию
                         resumeUntil = now.AddSeconds(120);
                         if (wasDown) downAcrossSleep = true;
-                        outage = null;
-                        lag = null;
+                        // Идущие обрыв и высокий пинг закрыть временем последнего наблюдения до паузы, а не терять.
+                        CloseEpisodesAtPause(now);
                         fails = slow = lagOk = 0;
                         window.Clear();
                         winDown = winUp = winSec = 0;
@@ -366,6 +367,7 @@ namespace ResourcesWidget
                 }
                 finally
                 {
+                    if (now > lastTickAt) lastTickAt = now;
                     speedtestActiveInTick = false;
                 }
             }
@@ -794,6 +796,21 @@ namespace ResourcesWidget
                 else { lag = null; lagMax = 0; lagOk = 0; }
             }
             fails = slow = lagOk = 0;
+        }
+
+        // Пауза опроса (сон, долгая задержка): эпизоды заканчиваются на последнем наблюдении до паузы.
+        void CloseEpisodesAtPause(DateTime now)
+        {
+            DateTime last = lastTickAt != default(DateTime) && lastTickAt < now ? lastTickAt : now;
+            if (outage != null) CloseOutage(last >= outage.Start ? last : outage.Start);
+            if (lag != null)
+            {
+                DateTime end = lastLagEnd != default(DateTime) && lastLagEnd >= lag.Start ? lastLagEnd : last;
+                CloseLag(end);
+            }
+            lag = null;
+            lagMax = 0;
+            lagOk = 0;
         }
 
         void CloseEpisodes(DateTime now)
@@ -1249,6 +1266,16 @@ namespace ResourcesWidget
             TimeSpan t;
             string s = Json.Str(Json.Get(item, key));
             return s != null && TimeSpan.TryParseExact(s, @"hh\:mm\:ss", Inv, out t) ? day.Date + t : day.Date;
+        }
+
+        // Сброс итогов дня на диск без остановки журнала (завершение сеанса может быть отменено): эпизоды не закрываются.
+        public void Flush()
+        {
+            lock (gate)
+            {
+                if (readOnly) return;
+                SaveDays(DateTime.Now);
+            }
         }
 
         // Выход: дописать текущую минуту, закрыть идущие эпизоды, сохранить итоги.

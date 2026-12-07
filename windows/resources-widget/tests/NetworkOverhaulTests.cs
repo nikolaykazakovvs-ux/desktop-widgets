@@ -64,6 +64,7 @@ static class NetworkOverhaulTests
             RunReviewerAdditionalNineProbesTests(Path.Combine(baseOut, "additional-probes"));
             RunFinalEdgeProbesTests(Path.Combine(baseOut, "final-edge-probes"));
             RunF01ToF06AndRateSampleTests(Path.Combine(baseOut, "f01-f06-review-fixes"));
+            RunPr19ReviewFixTests(Path.Combine(baseOut, "pr19-review-fixes"));
 
             Console.WriteLine("ALL TESTS PASSED (" + totalChecks + " assertions).");
             return 0;
@@ -261,7 +262,7 @@ static class NetworkOverhaulTests
         Check(NetSensor.ComputeSafeDelta(0, 13256883744L, false, true, 0, 1000000000L, 1000000000L, 1.0, out glitch) == 0, "Reconnect from down must yield 0 delta");
         Check(NetSensor.ComputeSafeDelta(0, 13256883744L, true, true, 1, 1000000000L, 1000000000L, 1.0, out glitch) == 0, "First tick after Up must yield 0 delta (UpTicks < 2)");
         Check(NetSensor.ComputeSafeDelta(1000000L, 11000000L, true, true, 5, 1000000000L, 1000000000L, 1.0, out glitch) == 10000000L, "Stable tick must return exact 10 MB delta");
-        Check(NetSensor.ComputeSafeDelta(1000000L, 11000000L, true, true, 5, 1000000000L, 100000000L, 1.0, out glitch) == 0, "Link speed change on same tick must yield 0 delta");
+        Check(NetSensor.ComputeSafeDelta(1000000L, 11000000L, true, true, 5, 1000000000L, 100000000L, 1.0, out glitch) == 10000000L, "Link speed change must not drop traffic (M1)");
 
         // Клэмпинг мгновенной скорости к физическому линку (1 Гбит/с = 125 000 000 Б/с)
         double jitteredRate = NetSensor.ClampRateToLink(139331184.0, 1000000000L);
@@ -286,7 +287,7 @@ static class NetworkOverhaulTests
                 Name = "Ethernet",
                 TransportKind = NetTransportKind.WiredEthernet,
                 TransportLabel = "Кабель",
-                IspName = "Kyivstar",
+                IspName = "ProviderA",
                 LinkBps = 1000000000L,
                 DownBps = 108854565, // 870.84 Мбит/с (87 % от 1 Гбит/с, но было бы 204 % от 426 Мбит/с)
                 UpBps = 18000000
@@ -299,7 +300,7 @@ static class NetworkOverhaulTests
                 Name = "Ethernet 2",
                 TransportKind = NetTransportKind.UsbTethering,
                 TransportLabel = "USB-модем",
-                IspName = "Kyivstar",
+                IspName = "ProviderA",
                 LinkBps = 425984000L,
                 DownBps = 12000000,
                 UpBps = 3000000
@@ -336,7 +337,7 @@ static class NetworkOverhaulTests
                 AdapterGuid = "{GUID-CABLE}",
                 TransportKind = NetTransportKind.WiredEthernet,
                 TransportLabel = "Кабель",
-                IspName = "Kyivstar",
+                IspName = "ProviderA",
                 LinkBps = 1000000000L,
                 DownBps = 5000000
             };
@@ -350,7 +351,7 @@ static class NetworkOverhaulTests
                 AdapterGuid = "{GUID-USB}",
                 TransportKind = NetTransportKind.UsbTethering,
                 TransportLabel = "USB-модем",
-                IspName = "Kyivstar",
+                IspName = "ProviderA",
                 LinkBps = 425984000L,
                 DownBps = 2000000
             };
@@ -369,7 +370,7 @@ static class NetworkOverhaulTests
                 AdapterGuid = "{GUID-CABLE}",
                 TransportKind = NetTransportKind.WiredEthernet,
                 TransportLabel = "Кабель",
-                IspName = "Kyivstar",
+                IspName = "ProviderA",
                 LinkBps = 100000000L,
                 DownBps = 1000000
             };
@@ -537,7 +538,7 @@ static class NetworkOverhaulTests
 
         // Классификация транспорта
         Check(NetTransportClassifier.Classify(6, 0, "Ethernet", "Realtek Gaming GbE Family Controller", "PCI\\VEN_10EC", "rt640x64", 1000000000L, false, null, "192.168.1.1") == NetTransportKind.WiredEthernet, "Realtek PCIe GbE must classify as WiredEthernet");
-        Check(NetTransportClassifier.Classify(6, 0, "Ethernet 2", "Remote NDIS based Internet Sharing Device", "USB\\VID_04E8", "usb_rndisx", 425984000L, false, null, "192.168.42.129") == NetTransportKind.UsbTethering, "RNDIS must classify as UsbTethering");
+        Check(NetTransportClassifier.Classify(6, 0, "Ethernet 2", "Remote NDIS based Internet Sharing Device", "USB\\VID_1234", "usb_rndisx", 425984000L, false, null, "192.168.42.129") == NetTransportKind.UsbTethering, "RNDIS must classify as UsbTethering");
         Check(NetTransportClassifier.Classify(6, 0, "Ethernet 2", "Generic Adapter", "", "", 425984000L, false, null, "192.168.42.129") == NetTransportKind.UsbTethering, "425984000 bps USB signature must classify as UsbTethering");
         Check(NetTransportClassifier.Classify(71, 9, "Wi-Fi", "Intel Wi-Fi 6 AX200", "", "Netwtw10", 866700000L, false, "HomeNet", "192.168.1.1") == NetTransportKind.Wifi, "IfType 71 must classify as Wifi");
         Check(NetTransportClassifier.Classify(71, 9, "Wi-Fi", "Intel Wi-Fi 6 AX200", "", "Netwtw10", 144000000L, true, "iPhone", "172.20.10.1") == NetTransportKind.WifiHotspot, "Metered + hotspot Wi-Fi must classify as WifiHotspot");
@@ -546,21 +547,21 @@ static class NetworkOverhaulTests
         Check(NetTransportClassifier.IsVpnInterface(53, "SurfsharkWireGuard", "WireGuard Tunnel", "WireGuard"), "Surfshark WireGuard must be detected as VPN");
 
         // Нормализация имён провайдеров
-        Check(IspResolver.NormalizeIspName("JSC \"Kyivstar\"", "Kyivstar GSM") == "Kyivstar", "JSC Kyivstar must normalize to Kyivstar");
+        Check(IspResolver.NormalizeIspName("JSC \"ProviderA\"", "ProviderA GSM") == "ProviderA", "JSC ProviderA must normalize to ProviderA");
         Check(IspResolver.NormalizeIspName("VF Ukraine PrJSC", "") == "Vodafone", "VF Ukraine must normalize to Vodafone");
         Check(IspResolver.NormalizeIspName("LLC Lifecell", "") == "lifecell", "LLC Lifecell must normalize to lifecell");
         Check(IspResolver.NormalizeIspName("Lanet Network Ltd", "") == "Lanet", "Lanet Network Ltd must normalize to Lanet");
 
         // Обратная совместимость State.Load (игнорирование устаревшего lastTestEco) и запись безлимитного замера в журнал
         string compatStatePath = Path.Combine(output, "legacy-eco-state.json");
-        File.WriteAllText(compatStatePath, "{\"lastTestDownBps\":120000000,\"lastTestUpBps\":95000000,\"lastTestPingMs\":14,\"lastTestJitterMs\":1.5,\"lastTestUsedMb\":180.4,\"lastTestEco\":true,\"lastTestLabel\":\"Кабель · Kyivstar\"}", new UTF8Encoding(false));
+        File.WriteAllText(compatStatePath, "{\"lastTestDownBps\":120000000,\"lastTestUpBps\":95000000,\"lastTestPingMs\":14,\"lastTestJitterMs\":1.5,\"lastTestUsedMb\":180.4,\"lastTestEco\":true,\"lastTestLabel\":\"Кабель · ProviderA\"}", new UTF8Encoding(false));
         var compatState = State.Load(compatStatePath);
         Check(compatState.LastTestDownBps == 120000000 && compatState.LastTestUpBps == 95000000, "State.Load must read legacy state.json containing lastTestEco without errors");
         compatState.Save();
         string savedStateJson = File.ReadAllText(compatStatePath, Encoding.UTF8);
         Check(!savedStateJson.Contains("lastTestEco"), "State.Save must not serialize removed lastTestEco field");
 
-        var usbNet = new NetInfo { Name = "Ethernet 2", TransportKind = NetTransportKind.UsbTethering, TransportLabel = "USB-модем", IspName = "Kyivstar", LinkBps = 425984000L };
+        var usbNet = new NetInfo { Name = "Ethernet 2", TransportKind = NetTransportKind.UsbTethering, TransportLabel = "USB-модем", IspName = "ProviderA", LinkBps = 425984000L };
         var cfg = new Config { PingHost = "" };
         using (var journal = new NetJournal(output, false, cfg))
         {
@@ -569,7 +570,7 @@ static class NetworkOverhaulTests
             usbNet.DownBps = 1000000;
             usbNet.UpBps = 500000;
             journal.Update(usbNet, now, 1.0, out h);
-            journal.RecordSpeedtest(5000000, 2000000, 34, 4.2, 48.5, "USB-модем · Kyivstar", now.AddSeconds(5));
+            journal.RecordSpeedtest(5000000, 2000000, 34, 4.2, 48.5, "USB-модем · ProviderA", now.AddSeconds(5));
             var snap = journal.Snapshot();
             Check(snap.Count == 1 && snap[0].TestDown == 5000000 && snap[0].TestUp == 2000000, "RecordSpeedtest must persist TestDown/TestUp");
             Check(snap[0].Down == 1000000, "RecordSpeedtest must NOT overwrite passive application peak Down");
@@ -796,11 +797,11 @@ static class NetworkOverhaulTests
         }
 
         // Probe 5 (R08): USB Wi-Fi адаптеры классифицируются как Wifi / WifiHotspot, а не UsbTethering
-        var wifiKind = NetTransportClassifier.Classify(71, 9, "Wi-Fi", "Realtek 8812BU Wireless LAN 802.11ac USB NIC", "USB\\VID_0BDA&PID_B812", "RTWlanU", 866700000L, false, "Home", "192.168.1.1");
+        var wifiKind = NetTransportClassifier.Classify(71, 9, "Wi-Fi", "Realtek 8812BU Wireless LAN 802.11ac USB NIC", "USB\\VID_1234&PID_0001", "RTWlanU", 866700000L, false, "Home", "192.168.1.1");
         Check(wifiKind == NetTransportKind.Wifi, "R08: usb_wifi_is_wifi failed (kind=" + wifiKind + ")");
-        var wifiKindIfType6 = NetTransportClassifier.Classify(6, 0, "Беспроводная сеть", "TP-Link Wireless USB Adapter", "USB\\VID_2357&PID_0107", "RTWlanU", 425984000L, false, null, "192.168.1.1");
+        var wifiKindIfType6 = NetTransportClassifier.Classify(6, 0, "Беспроводная сеть", "TP-Link Wireless USB Adapter", "USB\\VID_1234&PID_0002", "RTWlanU", 425984000L, false, null, "192.168.1.1");
         Check(wifiKindIfType6 == NetTransportKind.Wifi, "R08: USB wireless adapter with IfType=6 on home router must classify as Wifi");
-        var wifiHotspotIfType6 = NetTransportClassifier.Classify(6, 0, "Беспроводная сеть", "TP-Link Wireless USB Adapter", "USB\\VID_2357&PID_0107", "RTWlanU", 425984000L, false, null, "192.168.43.1");
+        var wifiHotspotIfType6 = NetTransportClassifier.Classify(6, 0, "Беспроводная сеть", "TP-Link Wireless USB Adapter", "USB\\VID_1234&PID_0002", "RTWlanU", 425984000L, false, null, "192.168.43.1");
         Check(wifiHotspotIfType6 == NetTransportKind.WifiHotspot, "R08: USB wireless adapter with IfType=6 on phone hotspot must classify as WifiHotspot, not UsbTethering");
 
         // Probe 6 (R13): NetUi не подставляет state.IspName от чужой IspSignature и не приписывает текущего провайдера прошлым дням без d.Isp
@@ -983,7 +984,7 @@ static class NetworkOverhaulTests
         {
             currentCloudflarePort = budgetServer.Port;
             var runner = new SpeedtestRunner { PingProbeCount = 2, DlDurationMs = 120, UlDurationMs = 120, ParallelStreams = 4, DlChunkBytes = 262144, UlInitialChunkBytes = 65536 };
-            runner.Start(new NetInfo { TransportKind = NetTransportKind.WiredEthernet, TransportLabel = "Кабель", IspName = "Kyivstar" }, null, null);
+            runner.Start(new NetInfo { TransportKind = NetTransportKind.WiredEthernet, TransportLabel = "Кабель", IspName = "ProviderA" }, null, null);
             FieldInfo runningField = typeof(SpeedtestRunner).GetField("running", BindingFlags.Instance | BindingFlags.NonPublic);
             Until(() => (int)runningField.GetValue(runner) == 0, "R07_speedtest_budget_done");
             var snap = runner.Snapshot();
@@ -1005,8 +1006,8 @@ static class NetworkOverhaulTests
                 {
                     for (int i = 0; i < 15; i++)
                     {
-                        state.SaveIsp("Kyivstar-" + idx, "AS15895", "UA", false, "sig-" + idx, "2026-11-15T00:00:00Z");
-                        state.SaveSpeedtest(50000000 + i, 20000000 + i, 25, 3, 25.5, "Кабель · Kyivstar", "2026-11-15T00:00:00Z");
+                        state.SaveIsp("ProviderA-" + idx, "AS64500", "UA", false, "sig-" + idx, "2026-11-15T00:00:00Z");
+                        state.SaveSpeedtest(50000000 + i, 20000000 + i, 25, 3, 25.5, "Кабель · ProviderA", "2026-11-15T00:00:00Z");
                     }
                 }
                 catch
@@ -1211,7 +1212,7 @@ static class NetworkOverhaulTests
                 AdapterGuid = "{GUID-1}",
                 TransportKind = NetTransportKind.WiredEthernet,
                 TransportLabel = "Кабель",
-                IspName = "Kyivstar",
+                IspName = "ProviderA",
                 LinkBps = 1000000000L,
                 DownBps = 2000000,
                 UpBps = 500000
@@ -1219,7 +1220,7 @@ static class NetworkOverhaulTests
             NetHealth h;
             var td = journal.Update(net, now, 1.0, out h);
             // Даже если за сегодня уже был записан успешный замер в журнал и state.json:
-            journal.RecordSpeedtest(85000000, 12000000, 35, 4, 28.8, "Кабель · Kyivstar", now);
+            journal.RecordSpeedtest(85000000, 12000000, 35, 4, 28.8, "Кабель · ProviderA", now);
             td = journal.Update(net, now.AddSeconds(1), 1.0, out h);
 
             var sample = FakeSample();
@@ -1567,7 +1568,7 @@ static class NetworkOverhaulTests
                 UlInitialChunkBytes = 262144,
                 UlMaxChunkBytes = 2097152
             };
-            runner.Start(new NetInfo { TransportKind = NetTransportKind.UsbTethering, TransportLabel = "USB-модем", IspName = "Kyivstar" }, null, null);
+            runner.Start(new NetInfo { TransportKind = NetTransportKind.UsbTethering, TransportLabel = "USB-модем", IspName = "ProviderA" }, null, null);
             Until(() => (int)runningField.GetValue(runner) == 0, "R17_multistream_complete");
             var s = runner.Snapshot();
             Check(s.Phase == SpeedtestPhase.Done && s.DownBps > 0 && s.UpBps > 0 && s.PingMs > 0,
@@ -2117,7 +2118,7 @@ static class NetworkOverhaulTests
                     UlInitialChunkBytes = 262144,
                     UlMaxChunkBytes = 262144
                 };
-                r.Start(new NetInfo { TransportKind = NetTransportKind.WiredEthernet, TransportLabel = "Кабель", IspName = "Kyivstar" }, st, j);
+                r.Start(new NetInfo { TransportKind = NetTransportKind.WiredEthernet, TransportLabel = "Кабель", IspName = "ProviderA" }, st, j);
                 WaitRunner(r, runningField, 8000, "F01_no_ack");
                 var snap = r.Snapshot();
                 Check(server.ReceivedUpBytes > 0 && server.Acks200 == 0,
@@ -2700,6 +2701,155 @@ static class NetworkOverhaulTests
         {
             if (f.FieldType == dep.GetType())
                 f.SetValue(target, dep);
+        }
+    }
+
+    // Исправления по независимому ревью PR #19 (M1, M2, M3, m1, m2, m3, m6). Проверки накапливают сбои и бросают одно
+    // исключение в конце, чтобы на старом коде было видно все непрошедшие проверки сразу.
+    static void RunPr19ReviewFixTests(string output)
+    {
+        Directory.CreateDirectory(output);
+        var failures = new List<string>();
+        Action<bool, string> soft = (ok, msg) => { if (ok) totalChecks++; else failures.Add(msg); };
+        DateTime T = new DateTime(2026, 11, 14, 12, 0, 0);
+        NetHealth h;
+        bool glitch = false;
+
+        // M1: смена скорости линка на каждом такте (Wi-Fi) не должна отбрасывать трафик
+        {
+            long prevRx = 0, rx = 0, counted = 0;
+            for (int i = 0; i < 10; i++)
+            {
+                long link = (i % 2 == 0) ? 866000000L : 780000000L;
+                long prevLink = (i % 2 == 0) ? 780000000L : 866000000L;
+                rx += 1000000L;
+                counted += NetSensor.ComputeSafeDelta(prevRx, rx, true, true, 5, prevLink, link, 1.0, out glitch);
+                prevRx = rx;
+            }
+            soft(counted == 10000000L && !glitch, "M1: Wi-Fi link speed changing every tick must keep all traffic (counted=" + counted + ")");
+            soft(NetSensor.ComputeSafeDelta(0, 13256883744L, true, true, 5, 100000000L, 1000000000L, 1.0, out glitch) == 0 && glitch,
+                "M1: counter jump above the link limit must still be rejected after a speed change");
+        }
+
+        // M2: обрыв и высокий пинг, шедшие до паузы больше 5 с (сон), закрываются временем последнего наблюдения
+        using (var j = new NetJournal(null, false, new Config { PingHost = "", PingWarnMs = 150 }))
+        {
+            var n = new NetInfo { Name = "A", AdapterGuid = "guid-a", LinkBps = 1000000000L, TransportKind = NetTransportKind.WiredEthernet, TransportLabel = "Cable", DownBps = 1000 };
+            j.Update(n, T, 1, out h);
+            for (int i = 1; i <= 10; i++) j.ApplyProbe(n, new Pinger.Result { At = T.AddSeconds(i), Ms = -1 });
+            j.Update(n, T.AddSeconds(11), 1, out h);
+            var d = j.Update(n, T.AddSeconds(11 + 1800), 1800, out h);
+            var ev = j.Events(T.Date);
+            NetEvent outage = null;
+            foreach (var e in ev) if (e.Kind == "internet" || e.Kind == "gateway") outage = e;
+            soft(d.Outages == 1 && outage != null, "M2: outage before sleep must be recorded (Outages=" + d.Outages + ")");
+            soft(outage != null && outage.End == T.AddSeconds(11), "M2: outage must end at the last observation before the pause");
+        }
+        using (var j = new NetJournal(null, false, new Config { PingHost = "", PingWarnMs = 150 }))
+        {
+            var n = new NetInfo { Name = "A", AdapterGuid = "guid-a", LinkBps = 1000000000L, TransportKind = NetTransportKind.WiredEthernet, TransportLabel = "Cable", DownBps = 1000 };
+            j.Update(n, T, 1, out h);
+            for (int i = 1; i <= 5; i++) j.ApplyProbe(n, new Pinger.Result { At = T.AddSeconds(i), Ms = 300 });
+            j.Update(n, T.AddSeconds(6), 1, out h);
+            var d = j.Update(n, T.AddSeconds(6 + 1800), 1800, out h);
+            NetEvent lagEv = null;
+            foreach (var e in j.Events(T.Date)) if (e.Kind == "lag") lagEv = e;
+            soft(d.Lags == 1 && lagEv != null, "M2: high ping before sleep must be recorded (Lags=" + d.Lags + ")");
+            soft(lagEv != null && lagEv.End == T.AddSeconds(5), "M2: lag must end at the last slow probe before the pause");
+        }
+
+        // M3 и m6: очиститель по умолчанию не переписывает down в resume; порог склеенного lag берётся из событий
+        string events = "start;end;kind;bad;text\n"
+            + "2026-10-25 08:00:00;2026-10-25 10:00:00;down;1;Сеть отключалась на 2 ч (Ethernet)\n"
+            + "2026-10-25 12:00:00;2026-10-25 12:00:20;lag;1;Высокий пинг до 140 мс 20 с (порог 100 мс)\n"
+            + "2026-10-25 12:00:30;2026-10-25 12:00:50;lag;1;Высокий пинг до 170 мс 20 с (порог 100 мс)\n";
+        string sanLog = Path.Combine(output, "san-log");
+        CreateR01Fixture(sanLog);
+        File.WriteAllText(Path.Combine(sanLog, "events.csv"), events, new UTF8Encoding(false));
+        var sanRep = Parse(NetworkLogSanitizer.Run(sanLog, Path.Combine(output, "san-backup")));
+        string sanEvents = File.ReadAllText(Path.Combine(sanLog, "events.csv"), Encoding.UTF8);
+        string sanDays = File.ReadAllText(Path.Combine(sanLog, "days.json"), Encoding.UTF8);
+        soft(sanEvents.Contains(";down;1;") && !sanEvents.Contains(";resume;"), "M3: a long down must stay down by default");
+        soft(System.Text.RegularExpressions.Regex.IsMatch(sanDays, "\"disconnects\":\\s*1[,\\s]"), "M3: Disconnects of the day must keep the long down");
+        soft(Json.Num(sanRep["sleepDownsConvertedToResume"]) == 0, "M3: nothing may be converted by default");
+        soft(sanEvents.Contains("порог 100") && !sanEvents.Contains("порог 150"), "m6: merged lag must keep the threshold of the source events");
+
+        // m1: режимы без окна не обращаются к сервисам провайдера
+        {
+            var st = new State();
+            using (var sampler = new Sampler(new Config { PingHost = "1.1.1.1" }, null, true, st))
+            {
+                object isp = typeof(Sampler).GetField("isp", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(sampler);
+                bool disabled = (bool)typeof(IspResolver).GetField("disabled", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(isp);
+                soft(disabled, "m1: read-only (windowless) sampler must disable provider lookups even with the default pingHost");
+            }
+            using (var resolver = new IspResolver(st, true))
+            {
+                resolver.Apply(new NetInfo { Name = "A", RouteSignature = "g|192.168.1.1|0", TransportKind = NetTransportKind.Wifi });
+                object pending = typeof(IspResolver).GetField("pendingSignature", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(resolver);
+                soft(pending == null, "m1: disabled resolver must not queue a lookup");
+            }
+        }
+
+        // m2: классификация вида связи
+        soft(NetTransportClassifier.Classify(6, 10, "Bluetooth Network Connection", "Bluetooth Device (Personal Area Network)", "BTH\\MS_BTHPAN\\6", "BthPan", 3000000L, false, null, "192.168.44.1") != NetTransportKind.WiredEthernet,
+            "m2: Bluetooth PAN must not be a cable");
+        soft(NetTransportClassifier.Classify(6, 10, "Bluetooth Network Connection", "Bluetooth Device (Personal Area Network)", "BTH\\MS_BTHPAN\\6", "BthPan", 3000000L, false, null, "192.168.44.1").ToString() == "Bluetooth",
+            "m2: Bluetooth PAN must be classified as Bluetooth");
+        soft(NetTransportClassifier.Classify(6, 18, "Ethernet 3", "Generic Wired WAN Adapter", "", "", 100000000L, false, null, null) != NetTransportKind.Wwan,
+            "m2: physical medium 18 is not a mobile network");
+        soft(NetTransportClassifier.Classify(6, 0, "Ethernet 5", "ProviderB USB Gigabit Ethernet Adapter", "USB\\VID_1234&PID_0003\\1", "usbdrv", 1000000000L, false, null, "192.168.1.1") == NetTransportKind.WiredEthernet,
+            "m2: an unknown USB Ethernet adapter must stay a cable, not a USB modem");
+        soft(NetTransportClassifier.Classify(6, 0, "Ethernet 2", "Remote NDIS based Internet Sharing Device", "USB\\VID_1234&PID_0004\\1", "usb_rndisx", 425984000L, false, null, "192.168.42.129") == NetTransportKind.UsbTethering,
+            "m2: RNDIS must still be a USB modem");
+
+        RunPr19ApiChecks(output, soft);
+
+        if (failures.Count > 0) throw new Exception("PR19 review fixes failed:\n  " + string.Join("\n  ", failures.ToArray()));
+        Console.WriteLine("PASS: PR19 review fixes (M1, M2, M3, m1, m2, m3, m6)");
+    }
+
+    // Проверки новых открытых методов; отдельный метод, чтобы на старом коде тесты выше можно было собрать без них.
+    static void RunPr19ApiChecks(string output, Action<bool, string> soft)
+    {
+        // M1: счётчик тактов Up не сбрасывается при смене скорости линка
+        soft(NetSensor.NextUpTicks(true, true, 5, true) == 6, "M1: UpTicks must keep growing across link speed changes");
+        soft(NetSensor.NextUpTicks(true, false, 5, true) == 1 && NetSensor.NextUpTicks(false, false, 0, true) == 1 && NetSensor.NextUpTicks(true, true, 5, false) == 0,
+            "M1: UpTicks must reset only on Down->Up or a new adapter");
+
+        // M3: преобразование down в resume — только по явному параметру
+        string events = "start;end;kind;bad;text\n"
+            + "2026-10-25 08:00:00;2026-10-25 10:00:00;down;1;Сеть отключалась на 2 ч (Ethernet)\n";
+        string log = Path.Combine(output, "san-log-flag");
+        CreateR01Fixture(log);
+        File.WriteAllText(Path.Combine(log, "events.csv"), events, new UTF8Encoding(false));
+        var rep = Parse(NetworkLogSanitizer.Run(log, Path.Combine(output, "san-backup-flag"), true));
+        string text = File.ReadAllText(Path.Combine(log, "events.csv"), Encoding.UTF8);
+        soft(text.Contains(";resume;0;") && Json.Num(rep["sleepDownsConvertedToResume"]) == 1, "M3: explicit parameter must still convert long downs to resume");
+
+        // m2: лимитность — только для своего интерфейса
+        var costs = new Dictionary<string, uint> { { "{A}", 2u }, { "{B}", 0u } };
+        soft(NetTransportClassifier.MeteredForAdapter(costs, "{A}") && !NetTransportClassifier.MeteredForAdapter(costs, "{B}") && !NetTransportClassifier.MeteredForAdapter(costs, "{C}"),
+            "m2: metered flag must be taken per interface");
+
+        // m3: ключ маршрута различает Wi-Fi сети с одним адресом шлюза
+        string home = NetTransportClassifier.BuildRouteSignature("{G}", "192.168.1.1", false, null, "HomeNet");
+        string other = NetTransportClassifier.BuildRouteSignature("{G}", "192.168.1.1", false, null, "OtherNet");
+        soft(home != other && !home.Contains("HomeNet"), "m3: route key must differ between Wi-Fi networks and must not hold the SSID");
+        soft(NetTransportClassifier.BuildRouteSignature("{G}", "192.168.1.1", false, null, null) == "{G}|192.168.1.1|0", "m3: wired route key format stays unchanged");
+
+        // m8: сброс журнала на диск не закрывает идущие эпизоды
+        string jdir = Path.Combine(output, "flush-journal");
+        using (var j = new NetJournal(jdir, false, new Config { PingHost = "", PingWarnMs = 150 }))
+        {
+            DateTime T = new DateTime(2026, 11, 14, 12, 0, 0);
+            NetHealth h;
+            var n = new NetInfo { Name = "A", AdapterGuid = "guid-a", LinkBps = 1000000000L, TransportKind = NetTransportKind.WiredEthernet, TransportLabel = "Cable", DownBps = 1000 };
+            j.Update(n, T, 1, out h);
+            for (int i = 1; i <= 10; i++) j.ApplyProbe(n, new Pinger.Result { At = T.AddSeconds(i), Ms = -1 });
+            j.Flush();
+            var d = j.Update(n, T.AddSeconds(11), 1, out h);
+            soft(d.Outages == 0 && h.Ongoing != null && File.Exists(Path.Combine(jdir, "days.json")), "m8: Flush must save days.json without closing the ongoing outage");
         }
     }
 

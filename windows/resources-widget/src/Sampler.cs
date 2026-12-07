@@ -64,6 +64,7 @@ namespace ResourcesWidget
         readonly Stopwatch clock = new Stopwatch();
         readonly TelemetryPublisher telemetry;
         Thread thread;
+        int disposedFlag;
         double lastSeconds;
         int tick;
         List<DiskInfo> lastDisks = new List<DiskInfo>();
@@ -86,7 +87,7 @@ namespace ResourcesWidget
             memSpec = new MemSpecSensor(lhm);
             gpu = new GpuSensor(cfg.GpuSource, lhm);
             disks = new DiskSensor(cfg.Disks);
-            isp = new IspResolver(state, journalReadOnly && string.IsNullOrEmpty(cfg.PingHost));
+            isp = new IspResolver(state, journalReadOnly);   // режимы без окна не обращаются к сервисам провайдера и не пишут state.json
             int points = cfg.HistoryPoints;
             cpuHist = new Ring(points);
             gpuHist = new Ring(points);
@@ -221,6 +222,7 @@ namespace ResourcesWidget
 
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref disposedFlag, 1) != 0) return;
             stop.Set();
             if (telemetry != null) telemetry.Dispose();
             if (isp != null) isp.Dispose();

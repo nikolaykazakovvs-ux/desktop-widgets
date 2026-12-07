@@ -7,7 +7,7 @@
     1. Создаёт полную резервную копию исходных файлов в BackupDir с манифестом SHA-256 (manifest-sha256.json) до первой мутации.
     2. Очищает поминутные YYYY-MM-DD.csv и days.json от аномальных скачков сброса счётчиков драйвера (> linkBps) и клэмпит односекундные превышения джиттера таймера к потолку linkBps / 8 без потери подтверждённого трафика.
     3. Реконструирует в days.json атрибуты адаптеров по схеме журнала версии 1.2.0: peakChannelBps, wiredLinkMinBps, wiredLinkMaxBps, linkMinBps, linkMaxBps, transportKind.
-    4. Очищает events.csv от фантомных записей lag на фоне обрывов, схлопывает раздробленные серии однотипных событий с зазором <= 30 с, переводит многочасовые паузы отключения сети (>= 1 ч) из аварийных down в resume и синхронизирует счётчики в days.json.
+    4. Очищает events.csv от фантомных записей lag на фоне обрывов, схлопывает раздробленные серии однотипных событий с зазором <= 30 с и синхронизирует счётчики в days.json. Только с -ConvertLongDownsToResume: down длительностью >= 1 ч переписываются в resume (сон от отключения по длительности не отличить; по умолчанию не делается).
     5. Гарантирует строгую побайтовую и семантическую идемпотентность при повторном запуске.
 
 .PARAMETER LogDir
@@ -16,6 +16,10 @@
 .PARAMETER BackupDir
     Путь к каталогу резервной копии. Если не указан, создаётся рядом с LogDir с временной меткой.
     При повторном запуске с уже существующим BackupDir/manifest-sha256.json исходный бэкап сохраняется неизменным.
+
+.PARAMETER ConvertLongDownsToResume
+    Явное включение: down длительностью от 1 ч переписывается в resume (bad=0), счётчик отключений дня пересчитывается.
+    По умолчанию выключено: настоящее отключение сети (кабель, роутер) нельзя отличить от сна по одной длительности.
 #>
 [CmdletBinding()]
 param(
@@ -23,7 +27,9 @@ param(
     [string]$LogDir,
 
     [Parameter(Mandatory = $false, Position = 1)]
-    [string]$BackupDir = ""
+    [string]$BackupDir = "",
+
+    [switch]$ConvertLongDownsToResume
 )
 
 $ErrorActionPreference = 'Stop'
@@ -65,7 +71,7 @@ if (-not ("ResourcesWidgetSanitizer.NetworkLogSanitizer" -as [type])) {
 $resolvedLogDir = [System.IO.Path]::GetFullPath($LogDir)
 $resolvedBackupDir = if ([string]::IsNullOrWhiteSpace($BackupDir)) { "" } else { [System.IO.Path]::GetFullPath($BackupDir) }
 
-$jsonResult = [ResourcesWidgetSanitizer.NetworkLogSanitizer]::Run($resolvedLogDir, $resolvedBackupDir)
+$jsonResult = [ResourcesWidgetSanitizer.NetworkLogSanitizer]::Run($resolvedLogDir, $resolvedBackupDir, [bool]$ConvertLongDownsToResume)
 $resultObj = $jsonResult | ConvertFrom-Json
 
 Write-Host ("=== Sanitize-NetworkLog завершён успешно ===") -ForegroundColor Green

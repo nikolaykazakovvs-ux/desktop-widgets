@@ -61,6 +61,7 @@ namespace ResourcesWidget
             SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
             SystemEvents.SessionEnding += OnSessionEnding;
+            SystemEvents.SessionEnded += OnSessionEnded;
             SpeedtestRunner.Default.Changed += OnSpeedtestChanged;
             ListenForShowRequests();
 
@@ -137,17 +138,31 @@ namespace ResourcesWidget
             }));
         }
 
+        // Завершение сеанса можно отменить: здесь только сохраняем состояние и сбрасываем журнал на диск,
+        // опрос не останавливаем. Освобождается он в SessionEnded или при обычном выходе (Dispose).
         void OnSessionEnding(object sender, SessionEndingEventArgs e)
         {
             try
             {
                 state.Hidden = !window.IsVisible;
                 state.Save();
-                sampler.Dispose();
+                sampler.Journal.Flush();
             }
             catch (Exception ex)
             {
                 Log.Write("session ending: " + ex.Message);
+            }
+        }
+
+        void OnSessionEnded(object sender, SessionEndedEventArgs e)
+        {
+            try
+            {
+                sampler.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Log.Write("session ended: " + ex.Message);
             }
         }
 
@@ -232,6 +247,7 @@ namespace ResourcesWidget
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             SystemEvents.SessionEnding -= OnSessionEnding;
+            SystemEvents.SessionEnded -= OnSessionEnded;
             SpeedtestRunner.Default.Changed -= OnSpeedtestChanged;
             sampler.Updated -= OnSample;
             sampler.Dispose();

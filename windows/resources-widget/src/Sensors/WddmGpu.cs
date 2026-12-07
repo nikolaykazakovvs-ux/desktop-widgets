@@ -86,6 +86,7 @@ namespace ResourcesWidget
                 if (Native.D3DKMTEnumAdapters2(ref e) != 0) return res;
                 for (int i = 0; i < e.Count; i++)
                 {
+                    // D3DKMT_ADAPTERINFO: hAdapter @0, AdapterLuid @4, NumOfSources @12, bPrecisePresentRegionsPreferred @16
                     IntPtr p = e.Adapters + i * 20;
                     var a = new Adapter
                     {
@@ -104,27 +105,33 @@ namespace ResourcesWidget
             return res;
         }
 
+        // Заполняет сведения о видеокарте; false — программная (Microsoft Basic Render), виртуальный дисплей или NPU.
         bool Describe(Adapter a)
         {
             if (Query(a.Handle, QaiAdapterType, 4) != 0) return false;
             int type = Marshal.ReadInt32(info);
             if ((type & (TypeSoftware | TypeIndirectDisplay | TypeComputeOnly)) != 0) return false;
 
+            // D3DKMT_QUERY_DEVICE_IDS: PhysicalAdapterIndex @0, VendorID @4, DeviceID @8 …
             if (Query(a.Handle, QaiDeviceIds, 28) == 0) a.Vendor = Marshal.ReadInt32(info, 4);
-            if (a.Vendor == 0x1414) return false;
+            if (a.Vendor == 0x1414) return false;   // Microsoft: программные адаптеры
+            // D3DKMT_SEGMENTSIZEINFO: DedicatedVideoMemorySize @0, DedicatedSystemMemorySize @8, SharedSystemMemorySize @16
             if (Query(a.Handle, QaiSegmentSize, 24) != 0) return false;
             a.Dedicated = Marshal.ReadInt64(info, 0);
             a.Shared = Marshal.ReadInt64(info, 16);
             a.Integrated = (type & TypeHybridIntegrated) != 0 || a.Dedicated < IntegratedBelow;
+            // D3DKMT_ADAPTERREGISTRYINFO: AdapterString[260] WCHAR @0
             a.FullName = Query(a.Handle, QaiRegistryInfo, 2080) == 0 ? Marshal.PtrToStringUni(info) : null;
             if (string.IsNullOrEmpty(a.FullName)) a.FullName = VendorName(a.Vendor);
 
             if (Stat(a, StatAdapter, 0) != 0) return false;
+            // D3DKMT_QUERYSTATISTICS_ADAPTER_INFORMATION: NbSegments @0, NodeCount @4
             a.Segments = Math.Min(Marshal.ReadInt32(stat, StatResult), 32);
             a.Nodes = Math.Min(Marshal.ReadInt32(stat, StatResult + 4), 64);
             if (a.Nodes <= 0) return false;
             for (int n = 0; n < a.Nodes && a.ClockNode < 0; n++)
             {
+                // D3DKMT_NODEMETADATA (упакована, 78 байт): NodeOrdinalAndAdapterIndex @0, EngineType @4 (1 — 3D)
                 Zero(info, 80);
                 Marshal.WriteInt32(info, 0, n);
                 if (Query(a.Handle, QaiNodeMetadata, 78, false) == 0 && Marshal.ReadInt32(info, 4) == 1) a.ClockNode = n;
@@ -139,6 +146,7 @@ namespace ResourcesWidget
             var run = new long[a.Nodes];
             for (int n = 0; n < a.Nodes; n++)
             {
+                // D3DKMT_QUERYSTATISTICS_NODE_INFORMATION: GlobalInformation.RunningTime @0, в единицах 100 нс
                 if (Stat(a, StatNode, n) != 0)
                 {
                     Fail("статистика движка " + n);
@@ -193,6 +201,7 @@ namespace ResourcesWidget
                 g.MemTotal = a.Dedicated;
             }
 
+            // D3DKMT_ADAPTER_PERFDATA: FanRPM @48, Power @52, Temperature @56 (десятые доли °C). Нули — драйвер не знает.
             Zero(info, 64);
             if (Query(a.Handle, QaiAdapterPerf, 64, false) == 0)
             {
@@ -202,6 +211,7 @@ namespace ResourcesWidget
             }
             if (a.ClockNode >= 0)
             {
+                // D3DKMT_NODE_PERFDATA: NodeOrdinal @0, PhysicalAdapterIndex @4, Frequency @8 (Гц)
                 Zero(info, 64);
                 Marshal.WriteInt32(info, 0, a.ClockNode);
                 if (Query(a.Handle, QaiNodePerf, 56, false) == 0)
@@ -213,6 +223,7 @@ namespace ResourcesWidget
             return g;
         }
 
+        // Драйвер перезапущен, обновлён или видеокарту отключили — выбрать заново: первые повторы через 3 с, потом раз в минуту.
         void Fail(string what)
         {
             failures++;
@@ -266,6 +277,8 @@ namespace ResourcesWidget
             }
         }
 
+        // "NVIDIA GeForce RTX 3070" -> "RTX 3070", "AMD Radeon RX 6800 XT" -> "Radeon RX 6800 XT",
+        // "Intel(R) Arc(TM) A770 Graphics" -> "Arc A770 Graphics", "AMD Radeon(TM) Graphics" -> "Radeon Graphics"
         public static string ShortName(string s, int vendor)
         {
             if (string.IsNullOrEmpty(s)) return VendorName(vendor);

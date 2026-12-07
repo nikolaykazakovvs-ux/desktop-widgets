@@ -294,7 +294,7 @@ namespace ResourcesWidget
             {
                 req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "GET";
-                req.UserAgent = "ResourcesWidget/1.1";
+                req.UserAgent = "ResourcesWidget/1.2";
                 req.Timeout = 2500;
                 req.ReadWriteTimeout = 2500;
                 req.KeepAlive = false;

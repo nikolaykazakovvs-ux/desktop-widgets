@@ -94,7 +94,8 @@ namespace ResourcesWidget
         Wifi = 3,            // Wi-Fi роутер
         WifiHotspot = 4,     // Раздача Wi-Fi с телефона (лимитный Wi-Fi / мобильный хотспот)
         Wwan = 5,            // Мобильная сеть (SIM / eSIM модем)
-        VpnTunnel = 6        // Туннель VPN
+        VpnTunnel = 6,       // Туннель VPN
+        Bluetooth = 7        // Bluetooth PAN (сеть по Bluetooth, физическая среда 10)
     }
 
     sealed class NetInfo
@@ -113,9 +114,9 @@ namespace ResourcesWidget
         public bool IsVpn;              // активен ли параллельно туннель VPN
         public string VpnName;          // "Tailscale", "Surfshark", "WireGuard" и т. п.
         public string GatewayIp;        // IPv4 основного шлюза
-        public string RouteSignature;   // "AdapterGuid|GatewayIp|VpnFlag" (ключ смены маршрута)
-        public string IspName;          // "Kyivstar", "Vodafone", "lifecell" и т. п. (null, если ещё не определён)
-        public string IspAsn;           // "AS15895"
+        public string RouteSignature;   // "AdapterGuid|GatewayIp|VpnFlag[|s:хеш SSID]" (ключ смены маршрута; для Wi-Fi включает хеш имени сети)
+        public string IspName;          // "ProviderA", "Vodafone", "lifecell" и т. п. (null, если ещё не определён)
+        public string IspAsn;           // "AS64500"
         public string IspCountry;       // "UA"
         public bool IspIsMobile;        // признак мобильной сети от провайдера
 

@@ -10,7 +10,8 @@ using System.Windows.Media.Imaging;
 namespace ResourcesWidget
 {
     // Режимы без окна: --dump (показатели в JSON) и --render (карточка в PNG) — для проверки и отладки.
-    // state.json не читают и не пишут.
+    // state.json только читают (в памяти его значения могут быть переопределены ключами командной строки, на диск они не пишутся).
+    // К сервисам определения провайдера эти режимы не обращаются: берётся только сохранённое в state.json.
     static class Headless
     {
         static Config LoadConfig(CliOptions o)
