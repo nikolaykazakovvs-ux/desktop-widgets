@@ -31,8 +31,9 @@ namespace ResourcesWidget
             bool firstRun = !File.Exists(statePath);
             cfg = Config.Load(opts.ConfigPath ?? Path.Combine(Program.BaseDir, "config.json"));
             state = State.Load(statePath);
+            SpeedtestRunner.Default.InitFromState(state);
 
-            sampler = new Sampler(cfg, Program.NetLogDir, false);
+            sampler = new Sampler(cfg, opts.LogDir ?? Program.NetLogDir, false, state);
             sampler.ProcessSort = state.ProcessSort;
             var actions = new CardActions
             {
@@ -59,6 +60,8 @@ namespace ResourcesWidget
 
             SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+            SystemEvents.SessionEnding += OnSessionEnding;
+            SpeedtestRunner.Default.Changed += OnSpeedtestChanged;
             ListenForShowRequests();
 
             sampler.Updated += OnSample;
@@ -134,6 +137,29 @@ namespace ResourcesWidget
             }));
         }
 
+        void OnSessionEnding(object sender, SessionEndingEventArgs e)
+        {
+            try
+            {
+                state.Hidden = !window.IsVisible;
+                state.Save();
+                sampler.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Log.Write("session ending: " + ex.Message);
+            }
+        }
+
+        void OnSpeedtestChanged()
+        {
+            dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (latest != null) window.Apply(latest);
+                JournalWindow.RefreshIfOpen();
+            }));
+        }
+
         void TogglePin()
         {
             window.SetTopmost(!state.Topmost);
@@ -205,6 +231,8 @@ namespace ResourcesWidget
         {
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            SystemEvents.SessionEnding -= OnSessionEnding;
+            SpeedtestRunner.Default.Changed -= OnSpeedtestChanged;
             sampler.Updated -= OnSample;
             sampler.Dispose();
             hotkey.Dispose();
@@ -276,4 +304,3 @@ namespace ResourcesWidget
         }
     }
 }
-

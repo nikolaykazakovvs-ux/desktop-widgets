@@ -117,7 +117,6 @@ namespace ResourcesWidget
             int r = Native.NvmlDeviceGetUtilizationRates(device, out util);
             if (r != Native.NVML_SUCCESS)
             {
-                // драйвер перезапущен или обновлён — подключиться заново позже
                 ready = false;
                 try { Native.NvmlShutdown(); }
                 catch { }
@@ -160,7 +159,7 @@ namespace ResourcesWidget
                 catch (EntryPointNotFoundException)
                 {
                 }
-                noMemoryV2 = true;   // старый драйвер — берём первую версию
+                noMemoryV2 = true;
             }
             Native.NvmlMemory mem;
             if (Native.NvmlDeviceGetMemoryInfo(device, out mem) == Native.NVML_SUCCESS)
@@ -179,13 +178,11 @@ namespace ResourcesWidget
         }
     }
 
-    // Недостающие показатели видеокарты у LibreHardwareMonitor: его датчики «/gpu-amd/0/…», «/gpu-nvidia/0/…»,
-    // «/gpu-intel-…». Подставляется только то, чего нет у основного источника.
     static class LhmGpu
     {
         sealed class Group
         {
-            public string Hardware;   // название видеокарты в LHM
+            public string Hardware;
             public double? Temp, Watts, Fan, FanRpm, Clock;
             public int PowerRank = int.MaxValue;
         }
@@ -213,7 +210,6 @@ namespace ResourcesWidget
             if (used.Count > 0) g.Source += " + LibreHardwareMonitor: " + string.Join(", ", used.ToArray());
         }
 
-        // Датчик лежит в группе («Temperatures»), группа — в узле видеокарты: название видеокарты — у «деда» датчика.
         static void Walk(object node, string parent, string grand, string family, Dictionary<string, Group> groups)
         {
             var d = Json.Obj(node);
@@ -222,7 +218,6 @@ namespace ResourcesWidget
             string id = Json.Str(Json.Get(d, "SensorId"));
             if (id != null && id.StartsWith(family, StringComparison.OrdinalIgnoreCase))
             {
-                // "/gpu-amd/0/temperature/0" -> ключ группы "/gpu-amd/0"
                 int cut = id.IndexOf('/', id.IndexOf('/', 1) + 1);
                 string key = cut > 0 ? id.Substring(0, cut) : id;
                 Group grp;

@@ -74,6 +74,18 @@ The WDDM path has been checked on an NVIDIA RTX 3070; AMD and Intel have not bee
 
 On 18 October 2026, the optional helper was installed on a real Windows host using ordinary administrator consent and an already installed shared PawnIO driver. A normal user read a real CPU temperature from the native local source; writes to the helper, library and snapshot were denied. The helper had no TCP/UDP endpoints. The native source expired after stopping it; restart, upgrade and removal passed while external LibreHardwareMonitor and the shared driver remained intact. A fresh driver installation and a clean-machine hardware matrix were not tested.
 
+### Connection, provider and speed test · source 1.2.0
+
+Version 1.2.0 exists only in the source for now; it has not been released.
+
+- The Network header shows the connection type and link speed: cable, Wi-Fi, phone hotspot, USB modem or cellular modem, plus a VPN running over the physical link. The type comes from Windows adapter data: interface type, NDIS physical medium, PCI/USB bus, Wi-Fi network name and gateway.
+- The highest link speed is tracked per adapter, so switching to a modem no longer looks like a cable fault; the warning appears only when the same wired port drops its speed. The journal's channel percentage uses that day's adapter speed and never exceeds 100 %.
+- Journal: adjacent ping spikes merge into one episode (three probes in a row, gaps under 30 seconds), slow pings during an outage are not counted, and waking from sleep is not an outage. The journal header shows outages and ping slowdowns separately.
+- The "⚡ Замер" button runs a multi-stream test against speed.cloudflare.com on demand: download, upload, ping and jitter; "✕ Стоп" cancels it immediately. A test uses a noticeable amount of traffic, and the result shows how much; keep that in mind on a metered connection.
+- The provider is looked up in the background when the route changes: ipwho.is over HTTPS; if it is unavailable, and to check for a mobile network on a hotspot, ip-api.com (unencrypted HTTP) and api.ip.sb. These services see your public IP address. state.json keeps the provider name, autonomous system number (ASN) and country; the public IP is not written to disk. There is no setting to turn the provider lookup off yet.
+- The memory section shows module type, speed and size (WMI) and timings when HWiNFO or LibreHardwareMonitor provide them.
+- `windows\resources-widget\tools\Sanitize-NetworkLog.ps1 <network-log folder>` cleans a journal written by earlier versions once: it first makes a backup with SHA-256 checksums, then merges fragmented events and removes counter spikes; running it again changes nothing. Run it while the widget is closed.
+
 ## AI Limits
 
 ### Windows and macOS · v0.5.0
@@ -124,7 +136,7 @@ Actual application interface; demo data. No personal account snapshot is shown.
 
 AI Limits v0.4.0 and later write `quotas-snapshot.json` (contract 1.0.0, same observations as the cards) to the canonical telemetry directory that the classic widget uses, with the same `source_id` (`limits-widget`): `%LOCALAPPDATA%\DesktopWidgets\telemetry\quotas-snapshot.json` on Windows and `~/Library/Application Support/DesktopWidgets/telemetry/quotas-snapshot.json` on macOS. Only one widget writes at a time; the other waits. Settings, `widget.log` and the update log (`updates/update.log`) are kept in the separate profile `<Root>/limits-xplat`. A provider value without a confirmed observation time remains unknown in quota telemetry. [Snapshot details](xplat/README.md#снимок-квот).
 
-The classic WPF editions store settings and journals beside the applications. AI Limits 1.1.0 also publishes a private `%LOCALAPPDATA%\DesktopWidgets\telemetry\quotas-snapshot.json` (contract 1.0.0, current user only); the Resources source on `main` adds `hardware-snapshot.json` there, which the released Resources 1.1.1 does not include yet. Resources probes its configured ping host, reads the protected local sensor file and can query independently configured external sensors; limits queries explicitly enabled sources. Exports can include device/process/adapter names, paths and activity history. Inspect and redact before sharing. Personal configuration, account data and logs are excluded from the repository and public archives.
+The classic WPF editions store settings and journals beside the applications. AI Limits 1.1.0 also publishes a private `%LOCALAPPDATA%\DesktopWidgets\telemetry\quotas-snapshot.json` (contract 1.0.0, current user only); the Resources source on `main` adds `hardware-snapshot.json` there, which the released Resources 1.1.1 does not include yet. Resources probes its configured ping host, reads the protected local sensor file and can query independently configured external sensors; the 1.2.0 source also contacts provider lookup services and, when you press the speed test button, speed.cloudflare.com; limits queries explicitly enabled sources. Exports can include device/process/adapter names, paths and activity history. Inspect and redact before sharing. Personal configuration, account data and logs are excluded from the repository and public archives.
 
 The project page is static HTML, without analytics, account queries or external fonts. The screenshots show the actual applications with real system readings for Resources and controlled demo data for network history and AI Limits.
 

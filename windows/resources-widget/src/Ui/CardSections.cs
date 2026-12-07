@@ -102,6 +102,12 @@ namespace ResourcesWidget
                 panel.Children.Add(commit);
                 Ui.Tip(commit, "Выделено — память, которую программы запросили у системы (ОЗУ + файл подкачки).\nКэш — файлы в памяти; система отдаёт его программам по первому требованию.", tipStyle);
             }
+            // модули: «DDR4-2666 · 4 × 8 ГБ · тайминги 19-19-19-44»; есть и в компактном виде
+            var spec = Ui.Small(t.Muted, new Thickness(0, state.Compact ? 6 : 2, 0, 0));
+            spec.Background = Brushes.Transparent;
+            var specTip = Ui.Tip(spec, null, tipStyle);
+            string shownSpec = null;
+            panel.Children.Add(spec);
             updaters.Add(x =>
             {
                 var m = x.Mem;
@@ -109,11 +115,70 @@ namespace ResourcesWidget
                 value.Text = Fmt.Percent(m.Percent);
                 value.Foreground = Level(m.Percent, 80, 90);
                 meter.Set(m.Percent, t.Level(m.Percent, 80, 90, t.Memory));
+                string key = MemSpecKey(m);
+                if (key != shownSpec)
+                {
+                    shownSpec = key;
+                    MemSpecLine(spec, m);
+                    specTip.Content = MemSpecTip(m);
+                }
                 if (used == null) return;
                 used.Text = "занято " + Fmt.SizePair(m.Used, m.Total) + " · доступно " + Fmt.Size(m.Available);
                 commit.Text = "выделено " + Fmt.SizePair(m.CommitTotal, m.CommitLimit) + " · кэш " + Fmt.Size(m.Cache);
             });
             return panel;
+        }
+
+        // Объём модуля: «8 ГБ», а не «8,0 ГБ»
+        static string ModuleSize(long bytes)
+        {
+            double gb = bytes / 1073741824.0;
+            return Math.Abs(gb - Math.Round(gb)) < 0.01 ? Math.Round(gb) + Fmt.Nbsp + "ГБ" : Fmt.Size(bytes);
+        }
+
+        static string MemSpecKey(MemInfo m)
+        {
+            return (m.Spec != null ? m.Spec.Type + m.Spec.SpeedMTs + m.Spec.Modules : "-") + "|" + (m.Timings != null ? m.Timings.Short + m.Timings.Actual : "-");
+        }
+
+        // «DDR4-2666 · 4 × 8 ГБ · тайминги 19-19-19-44 · паспорт 3000» (модули работают ниже паспортной частоты)
+        void MemSpecLine(TextBlock tb, MemInfo m)
+        {
+            tb.Inlines.Clear();
+            var s = m.Spec;
+            if (s == null)
+            {
+                tb.Inlines.Add(new Run("частота и тайминги: нет данных"));
+                return;
+            }
+            string head = (s.Type ?? "ОЗУ") + (s.SpeedMTs > 0 ? "-" + s.SpeedMTs : "");
+            if (s.ModuleBytes > 0) head += " · " + s.Modules + Fmt.Nbsp + "×" + Fmt.Nbsp + ModuleSize(s.ModuleBytes);
+            tb.Inlines.Add(new Run(head) { Foreground = t.Text2 });
+            tb.Inlines.Add(new Run(" · тайминги "));
+            if (m.Timings != null) tb.Inlines.Add(new Run(m.Timings.Short) { Foreground = t.Text2 });
+            else tb.Inlines.Add(new Run("—"));
+            if (s.RatedMTs > s.SpeedMTs + 50) tb.Inlines.Add(new Run(" · паспорт " + s.RatedMTs) { Foreground = warnBrush });
+        }
+
+        static string MemSpecTip(MemInfo m)
+        {
+            var s = m.Spec;
+            if (s == null) return "Сведения о модулях памяти Windows не отдала (WMI, Win32_PhysicalMemory).";
+            string text = "Память: " + s.Modules + " × " + (s.ModuleBytes > 0 ? ModuleSize(s.ModuleBytes) : "модули разного объёма")
+                + " " + (s.Type ?? "") + (s.Maker != null || s.Part != null ? " (" + ((s.Maker ?? "") + " " + (s.Part ?? "")).Trim() + ")" : "");
+            if (s.SpeedMTs > 0) text += "\nчастота " + s.SpeedMTs + " МТ/с (" + (s.SpeedMTs / 2) + " МГц)" + (s.Volts > 0 ? ", напряжение " + Fmt.Num(s.Volts, 2) + " В" : "");
+            var t = m.Timings;
+            if (t != null)
+            {
+                text += "\nтайминги " + t.CL + "-" + t.RCD + "-" + t.RP + "-" + t.RAS + " (CL-tRCD-tRP-tRAS)" + (t.RC > 0 ? ", tRC " + t.RC : "") + (t.CR > 0 ? ", Command Rate " + t.CR + "T" : "");
+                text += t.Actual
+                    ? "\nтекущие, из " + t.Source
+                    : "\nрассчитаны по паспорту модулей (SPD, из LibreHardwareMonitor) для текущей частоты — так их ставит BIOS\nв режиме Auto. Если тайминги заданы вручную, реальные могут отличаться: точные покажет HWiNFO,\nвиджет возьмёт их, если он запущен.";
+            }
+            else text += "\nтайминги: Windows их не отдаёт. Виджет берёт текущие у HWiNFO или паспортные у LibreHardwareMonitor,\nпока одна из программ запущена.";
+            if (s.RatedMTs > s.SpeedMTs + 50)
+                text += "\n\nМодули рассчитаны на " + s.RatedMTs + " МТ/с CL" + s.RatedCL + " (профиль XMP), а работают на " + s.SpeedMTs + " МТ/с:\nпрофиль XMP (у AMD — DOCP / EXPO) в BIOS, похоже, выключен. Включив его, получите паспортную скорость.";
+            return text;
         }
 
         FrameworkElement Gpu(Sample s)

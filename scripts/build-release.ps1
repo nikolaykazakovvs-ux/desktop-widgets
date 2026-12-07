@@ -94,7 +94,7 @@ try {
 
     $widgetsToStage = @()
     if ($buildResources) {
-        $widgetsToStage += @{Folder='resources-widget'; Exe='ResourcesWidget.exe'; Archive='ResourcesWidget-1.1.1-win-x64.zip'; Version='1.1.1'}
+        $widgetsToStage += @{Folder='resources-widget'; Exe='ResourcesWidget.exe'; Archive='ResourcesWidget-1.2.0-win-x64.zip'; Version='1.2.0'}
     }
     if ($buildLimits) {
         $widgetsToStage += @{Folder='limits-widget'; Exe='LimitsWidget.exe'; Archive='LimitsWidget-1.1.0-win-x64.zip'; Version='1.1.0'}
@@ -198,7 +198,7 @@ try {
     }
 
     if ($buildResources) {
-        Copy-Item -LiteralPath (Join-Path $root 'windows\resources-widget\ResourcesWidgetSetup-1.1.1-x64.exe') -Destination $output
+        Copy-Item -LiteralPath (Join-Path $root 'windows\resources-widget\ResourcesWidgetSetup-1.2.0-x64.exe') -Destination $output
     }
 } finally {
     # Bounded cleanup: staging was created under the exact requested output directory above.

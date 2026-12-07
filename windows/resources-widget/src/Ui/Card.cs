@@ -58,7 +58,7 @@ namespace ResourcesWidget
             sb.Append(t.Dark ? 'd' : 'l').Append(st.Compact ? 'c' : 'f').Append(st.Columns).Append(st.Topmost ? 'p' : '-').Append(st.Theme);
             foreach (var id in State.SectionIds) sb.Append(st.Section(id) ? '1' : '0');
             sb.Append('|').Append(s.Gpu != null ? s.Gpu.Name : "-");
-            sb.Append('|').Append(s.Net != null ? s.Net.Name + s.Net.LinkBps : "-");
+            sb.Append('|').Append(s.Net != null ? "net" : "-");
             sb.Append('|');
             foreach (var d in s.Disks) sb.Append(d.Letter);
             sb.Append('|').Append(s.Procs != null ? s.Procs.Count : -1);

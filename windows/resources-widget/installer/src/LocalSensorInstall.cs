@@ -205,7 +205,7 @@ namespace ResourcesWidgetSetup
             string marker = Path.Combine(dir, SensorSecurity.MarkerName);
             File.WriteAllText(marker, SensorSecurity.MarkerValue);
             SensorSecurity.SecureFile(marker, sid);
-            Record(sid, "Preparing local read-only CPU sensor 1.1.1; no HTTP, no remote interface.");
+            Record(sid, "Preparing local read-only CPU sensor 1.2.0; no HTTP, no remote interface.");
             using (var stream = Payload.Open("payload.SensorHelper.zip"))
             using (var archive = new ZipArchive(stream, ZipArchiveMode.Read))
                 foreach (var entry in archive.Entries)
@@ -261,7 +261,7 @@ namespace ResourcesWidgetSetup
             using (var key = Registry.LocalMachine.CreateSubKey(UninstallKey(sid)))
             {
                 key.SetValue("DisplayName", "Системные ресурсы — локальный датчик температуры");
-                key.SetValue("DisplayVersion", "1.1.1");
+                key.SetValue("DisplayVersion", "1.2.0");
                 key.SetValue("InstallLocation", dir);
                 key.SetValue("UninstallString", Options.Quote(manager) + " --sensor-remove --for-user " + sid);
                 key.SetValue("NoModify", 1);

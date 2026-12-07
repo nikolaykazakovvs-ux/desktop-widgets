@@ -46,13 +46,17 @@ namespace ResourcesWidget
     sealed class Sampler : IDisposable
     {
         readonly Config cfg;
+        readonly State state;
+        readonly bool journalReadOnly;
         readonly CpuSensor cpu = new CpuSensor();
         readonly LhmClient lhm;
         readonly CpuTempSensor cpuTemp;
         bool tempErrorLogged;
         readonly MemorySensor mem = new MemorySensor();
+        readonly MemSpecSensor memSpec;
         readonly GpuSensor gpu;
         readonly NetSensor net = new NetSensor();
+        readonly IspResolver isp;
         readonly DiskSensor disks;
         readonly ProcessSensor procs = new ProcessSensor();
         readonly Ring cpuHist, gpuHist, downHist, upHist;
@@ -71,14 +75,18 @@ namespace ResourcesWidget
         public event Action<Sample> Updated;    // вызывается в потоке опроса
 
         // journalDir — папка журнала сети; journalReadOnly — только читать, без пинга (режимы без окна).
-        public Sampler(Config cfg, string journalDir, bool journalReadOnly)
+        public Sampler(Config cfg, string journalDir, bool journalReadOnly, State state = null)
         {
             this.cfg = cfg;
+            this.state = state;
+            this.journalReadOnly = journalReadOnly;
             Journal = new NetJournal(journalDir, journalReadOnly, cfg);
             lhm = new LhmClient(cfg.LhmUrl);
             cpuTemp = new CpuTempSensor(lhm);
+            memSpec = new MemSpecSensor(lhm);
             gpu = new GpuSensor(cfg.GpuSource, lhm);
             disks = new DiskSensor(cfg.Disks);
+            isp = new IspResolver(state, journalReadOnly && string.IsNullOrEmpty(cfg.PingHost));
             int points = cfg.HistoryPoints;
             cpuHist = new Ring(points);
             gpuHist = new Ring(points);
@@ -137,7 +145,8 @@ namespace ResourcesWidget
             lastSeconds = 0;
             cpu.Read();
             gpu.Read();     // статистика WDDM считает загрузку по разности
-            net.Read(0);
+            var n = net.Read(0);
+            if (n != null) isp.Apply(n);
             lastDisks = disks.Read(true);
             lastProcs = procs.Read(ProcessSort, cfg.TopProcesses);
         }
@@ -165,9 +174,20 @@ namespace ResourcesWidget
                 tempErrorLogged = true;
             }
             s.Mem = mem.Read();
+            if (s.Mem != null)
+            {
+                s.Mem.Spec = memSpec.Spec;
+                s.Mem.Timings = memSpec.Timings;
+            }
             s.Gpu = gpu.Read();
             s.Net = net.Read(seconds);
-            if (s.Net != null) s.Net.MeasuredAtUtc = DateTime.UtcNow;
+            if (s.Net != null)
+            {
+                s.Net.MeasuredAtUtc = DateTime.UtcNow;
+                isp.Apply(s.Net);
+                if (state != null && state.UpdateConnection(s.Net) && !journalReadOnly)
+                    state.Save();
+            }
             if (visible || ++tick % 4 == 0)
             {
                 lastDisks = disks.Read(visible);    // свободное место пересчитывается только для видимой карточки
@@ -203,6 +223,7 @@ namespace ResourcesWidget
         {
             stop.Set();
             if (telemetry != null) telemetry.Dispose();
+            if (isp != null) isp.Dispose();
             // если поток опроса не успел остановиться, буферы не освобождаем — процесс всё равно завершается
             if (thread != null && thread != Thread.CurrentThread && !thread.Join(1500)) return;
             Journal.Dispose();

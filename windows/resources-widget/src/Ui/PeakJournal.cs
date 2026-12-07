@@ -23,24 +23,27 @@ namespace ResourcesWidget
 
         readonly Theme t;
         readonly Config cfg;
+        readonly State state;
         readonly Style tipStyle;
         readonly NetJournal journal;
         readonly Brush down, up, warn, danger, head, unit, plate;
         readonly Border host = new Border();
         List<DayPeaks> days;
         string adapter;
-        long link, linkMaxSeen;
+        long link;
+        NetInfo currentNet;
         DateTime? shownDay;          // null — список дней
         ScrollViewer scroll;
 
         public readonly FrameworkElement Root;
         public Action Close;
 
-        public PeakJournal(Theme t, Config cfg, Style tipStyle, NetJournal journal)
+        public PeakJournal(Theme t, Config cfg, Style tipStyle, NetJournal journal, State state = null)
         {
             this.t = t;
             this.cfg = cfg;
             this.journal = journal;
+            this.state = state;
             // подсказки этого окна — тоже не мельче 13 px
             var tip = new Style(typeof(ToolTip), tipStyle);
             tip.Setters.Add(new Setter(Control.FontSizeProperty, TextSize));
@@ -58,6 +61,7 @@ namespace ResourcesWidget
             TextElement.SetFontSize(host, TextSize);
             TextOptions.SetTextFormattingMode(host, TextFormattingMode.Display);
             host.Resources["RW.Hover"] = t.Hover;
+            host.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = MenuStyles.ScrollBar(t);
             host.Width = Width;
             Root = new Border
             {
@@ -74,16 +78,30 @@ namespace ResourcesWidget
             ShowList();
         }
 
-        // Свежие данные журнала: окно может стоять открытым долго.
+        // Свежие данные журнала под одним замком (NET-08).
         void Load()
         {
-            days = journal.Snapshot();
-            journal.Current(out adapter, out link);
-            linkMaxSeen = 0;
+            journal.GetStateSnapshot(out days, out adapter, out link, out currentNet);
+            if (days == null) days = new List<DayPeaks>();
             foreach (var d in days)
             {
-                if (adapter == null && d.Adapter != null) { adapter = d.Adapter; link = d.LinkMin; }
-                if (d.Adapter == adapter) linkMaxSeen = Math.Max(linkMaxSeen, d.LinkMax);
+                if (adapter == null && d.Adapter != null) { adapter = d.Adapter; link = d.LinkMax > 0 ? d.LinkMax : d.LinkMin; break; }
+            }
+            if (currentNet == null && days.Count > 0)
+            {
+                var latest = days[0];
+                NetTransportKind tk = NetTransportClassifier.FromCode(latest.TransportKind);
+                currentNet = new NetInfo
+                {
+                    Name = adapter ?? latest.Adapter ?? "Сеть",
+                    AdapterGuid = latest.AdapterGuid,
+                    LinkBps = link > 0 ? link : latest.LinkMax,
+                    TransportKind = tk,
+                    TransportLabel = tk != NetTransportKind.Unknown ? NetTransportClassifier.ToLabel(tk) : (adapter ?? latest.Adapter ?? "Сеть"),
+                    IspName = !string.IsNullOrEmpty(latest.Isp) ? latest.Isp : null,
+                    RouteSignature = latest.IspRouteSignature,
+                };
+                currentNet.TransportTip = NetTransportClassifier.BuildTransportTip(currentNet);
             }
         }
 
@@ -97,9 +115,25 @@ namespace ResourcesWidget
             if (scroll != null && offset > 0) scroll.ScrollToVerticalOffset(offset);
         }
 
-        double Channel
+        // Канал конкретного дня (бит/с): тариф из config.json либо физический линк в момент суточного пика (NET-02).
+        double DayChannel(DayPeaks d)
         {
-            get { return cfg.InternetMbps > 0 ? cfg.InternetMbps * 1e6 : link; }   // бит/с
+            if (cfg.InternetMbps > 0) return cfg.InternetMbps * 1e6;
+            if (d != null)
+            {
+                if (d.PeakChannelBps > 0) return d.PeakChannelBps;
+                if (d.LinkMax > 0) return d.LinkMax;
+            }
+            return link;
+        }
+
+        double Share(DayPeaks d, double bytesPerSecond)
+        {
+            double ch = DayChannel(d);
+            if (ch <= 0) return 0;
+            double pct = 100.0 * bytesPerSecond * 8.0 / ch;
+            if (cfg.InternetMbps <= 0 && pct > 100.0) pct = 100.0;
+            return pct;
         }
 
         // ---------- список дней ----------
@@ -130,35 +164,153 @@ namespace ResourcesWidget
             host.Child = root;
         }
 
-        // Плашки у заголовка: адаптер со скоростью соединения и состояние связи за 30 дней.
+        // Плашки у заголовка: вид связи + провайдер + скорость, мини-бейдж смены/деградации, обрывы/просадки и кнопка замера.
         List<FrameworkElement> ListChips()
         {
             var chips = new List<FrameworkElement>();
-            chips.Add(Chip((adapter ?? "Сеть") + (link > 0 ? " · " + Fmt.LinkSpeed(link) : "")));
-            int problems = 0;
-            foreach (var d in days) if (d.Day >= DateTime.Today.AddDays(-29)) problems += d.Problems;
-            chips.Add(problems > 0
-                ? DotChip(t.Danger, problems + Fmt.Nbsp + Fmt.Plural(problems, "перебой", "перебоя", "перебоев") + " за 30" + Fmt.Nbsp + "дн")
-                : DotChip(t.Ok, "Без перебоев"));
-            if (link > 0 && linkMaxSeen > link)
+            DayPeaks latestDay = days.Count > 0 ? days[0] : null;
+            var connChip = Chip(NetUi.FormatConnectionChip(currentNet, state, latestDay));
+            if (currentNet != null && !string.IsNullOrEmpty(currentNet.TransportTip))
+                Ui.Tip(connChip, currentNet.TransportTip, tipStyle);
+            chips.Add(connChip);
+
+            string bText, bTip;
+            bool bWarn;
+            if (NetUi.ResolveChangeBadge(currentNet, null, state, days, out bText, out bTip, out bWarn))
             {
-                var c = DotChip(t.Warn, "Соединение ниже обычного");
-                Ui.Tip(c, "Сейчас " + Fmt.LinkSpeed(link) + ", а бывало " + Fmt.LinkSpeed(linkMaxSeen) + ": проверьте кабель, разъём и порт роутера", tipStyle);
-                chips.Add(c);
+                var bc = bWarn ? DotChip(t.Warn, bText) : Chip(bText);
+                Ui.Tip(bc, bTip, tipStyle);
+                chips.Add(bc);
             }
+
+            int outages = 0, lags = 0;
+            foreach (var d in days)
+            {
+                if (d.Day >= DateTime.Today.AddDays(-29))
+                {
+                    outages += d.RealOutages;
+                    lags += d.Lags;
+                }
+            }
+            var outChip = outages > 0
+                ? DotChip(t.Danger, outages + Fmt.Nbsp + Fmt.Plural(outages, "обрыв", "обрыва", "обрывов") + " за 30" + Fmt.Nbsp + "дн")
+                : DotChip(t.Ok, "Без обрывов");
+            Ui.Tip(outChip, "Реальные обрывы связи с интернетом/роутером и физические отключения сети за последние 30 дней", tipStyle);
+            chips.Add(outChip);
+
+            if (lags > 0)
+            {
+                var lagChip = DotChip(t.Warn, lags + Fmt.Nbsp + Fmt.Plural(lags, "просадка", "просадки", "просадок") + " пинга");
+                Ui.Tip(lagChip, "Эпизоды устойчиво высокого пинга (учитываются отдельно от полных обрывов связи)", tipStyle);
+                chips.Add(lagChip);
+            }
+
+            AddSpeedtestChips(chips, latestDay);
             return chips;
+        }
+
+        void AddSpeedtestChips(List<FrameworkElement> chips, DayPeaks dayForTest)
+        {
+            var snap = SpeedtestRunner.Default.Snapshot();
+
+            if (snap.IsRunning)
+            {
+                string phaseText = snap.Phase == SpeedtestPhase.Ping ? "⚡ Пинг…"
+                    : snap.Phase == SpeedtestPhase.Download ? "⚡ ↓ " + (snap.DownBps > 0 ? Fmt.NetRate(snap.DownBps, cfg.NetworkBits) : "…")
+                    : "⚡ ↑ " + (snap.UpBps > 0 ? Fmt.NetRate(snap.UpBps, cfg.NetworkBits) : "…");
+                chips.Add(DotChip(t.Info, phaseText));
+                var stopBtn = ActionChip("✕ Стоп", danger, "Остановить замер скорости немедленно", () =>
+                {
+                    SpeedtestRunner.Default.Cancel();
+                    Refresh();
+                });
+                chips.Add(stopBtn);
+                return;
+            }
+
+            if (snap.Phase == SpeedtestPhase.Cancelled)
+            {
+                string stopLabel = snap.DownBps > 0
+                    ? "⚡ Замер остановлен (↓" + Fmt.Nbsp + Fmt.NetRate(snap.DownBps, cfg.NetworkBits) + ")"
+                    : "⚡ Замер остановлен";
+                var stopChip = Chip(stopLabel);
+                Ui.Tip(stopChip, "Замер скорости был остановлен пользователем"
+                    + (snap.UsedMb > 0 ? "\nТрафик теста: " + Fmt.Num(snap.UsedMb, 1) + " МБ" : ""), tipStyle);
+                chips.Add(stopChip);
+                chips.Add(ActionChip("⚡ Замер", Theme.B(t.Info), "Запустить встроенный замер скорости", () =>
+                {
+                    SpeedtestRunner.Default.Start(currentNet, state, journal);
+                    Refresh();
+                }));
+                return;
+            }
+
+            if (snap.Phase == SpeedtestPhase.Error)
+            {
+                var errChip = DotChip(t.Warn, "⚡ Ошибка замера");
+                Ui.Tip(errChip, snap.Error ?? "Не удалось выполнить замер скорости", tipStyle);
+                chips.Add(errChip);
+                chips.Add(ActionChip("⚡ Повтор", Theme.B(t.Info), "Повторить замер скорости", () =>
+                {
+                    SpeedtestRunner.Default.Start(currentNet, state, journal);
+                    Refresh();
+                }));
+                return;
+            }
+
+            double dl = snap.DownBps > 0 ? snap.DownBps : (dayForTest != null ? dayForTest.TestDown : 0);
+            double ul = snap.UpBps > 0 ? snap.UpBps : (dayForTest != null ? dayForTest.TestUp : 0);
+            double pm = snap.PingMs > 0 ? snap.PingMs : (dayForTest != null ? dayForTest.TestPingMs : 0);
+            if (dl > 0 || ul > 0)
+            {
+                var p = Fmt.NetPair(dl, ul, cfg.NetworkBits);
+                string resText = "⚡ ↓" + Fmt.Nbsp + p[0] + " ↑" + Fmt.Nbsp + p[1] + Fmt.Nbsp + p[2];
+                string resTip = "Последний замер скорости:\nполучение " + Fmt.NetRate(dl, cfg.NetworkBits)
+                    + "\nотдача " + Fmt.NetRate(ul, cfg.NetworkBits)
+                    + (pm > 0 ? "\nпинг " + Fmt.Num(pm, 0) + " мс" : "")
+                    + (snap.UsedMb > 0 ? "\nТрафик теста: " + Fmt.Num(snap.UsedMb, 1) + " МБ" : "")
+                    + "\nЩелчок — запустить новый замер (Cloudflare)";
+                chips.Add(ActionChip(resText + " ↻", Theme.B(t.Info), resTip, () =>
+                {
+                    SpeedtestRunner.Default.Start(currentNet, state, journal);
+                    Refresh();
+                }));
+            }
+            else
+            {
+                string btnTip = "Запустить встроенный замер скорости через Cloudflare (получение, отдача, пинг и джиттер)";
+                chips.Add(ActionChip("⚡ Замер", Theme.B(t.Info), btnTip, () =>
+                {
+                    SpeedtestRunner.Default.Start(currentNet, state, journal);
+                    Refresh();
+                }));
+            }
+        }
+
+        Button ActionChip(string text, Brush fg, string tip, Action onClick)
+        {
+            var b = Ui.ChipButton(text);
+            var tb = (TextBlock)b.Content;
+            tb.FontSize = TextSize;
+            tb.FontWeight = FontWeights.Medium;
+            tb.Foreground = fg;
+            b.Background = t.ChipBg;
+            b.Padding = new Thickness(7, 2, 7, 3);
+            if (!string.IsNullOrEmpty(tip)) Ui.Tip(b, tip, tipStyle);
+            b.Click += (s, e) => { if (onClick != null) onClick(); };
+            return b;
         }
 
         string ListHelp()
         {
             string channel = cfg.InternetMbps > 0
-                ? "от тарифа " + Fmt.LinkSpeed((long)Channel) + " (internetMbps в config.json)"
-                : "от скорости соединения адаптера" + (link > 0 ? " (" + Fmt.LinkSpeed(link) + ")" : "") + ". Чтобы считать от тарифа, укажите его в config.json: \"internetMbps\": 1000";
+                ? "от тарифа " + Fmt.LinkSpeed((long)(cfg.InternetMbps * 1e6)) + " (internetMbps в config.json)"
+                : "от скорости соединения того адаптера, на котором был достигнут пик этого дня" + (link > 0 ? " (сейчас " + Fmt.LinkSpeed(link) + ")" : "") + ". Чтобы считать от тарифа, укажите его в config.json: \"internetMbps\": 1000";
             return "Пик (1 с) — самый быстрый момент за день: загрузка файла, обновление.\n"
                 + "Пик (1 мин) — самая высокая средняя скорость за минуту: устойчивая нагрузка.\n"
                 + "Канал — какую долю канала занял пик за секунду; считается " + channel + ".\n"
                 + "Трафик — сколько принято и отправлено за день.\n"
-                + "Пинг — средний пинг до интернета (" + (cfg.PingHost.Length > 0 ? cfg.PingHost : "выключен") + "); красным — были обрывы, жёлтым — высокий пинг или падение скорости соединения.\n"
+                + "Пинг — средний пинг до интернета (" + (cfg.PingHost.Length > 0 ? cfg.PingHost : "выключен") + "); красным — были обрывы, жёлтым — просадки пинга или падение скорости кабеля.\n"
                 + "Считается только этот компьютер и только пока работает виджет: трафик других устройств сюда не попадает.\n"
                 + "Щелчок по дню — карточки итогов, графики по минутам и события связи.\n"
                 + "Окно перетаскивается за шапку или фон; место запоминается. Журнал — папка network-log рядом с виджетом.";
@@ -195,19 +347,20 @@ namespace ResourcesWidget
             g.Children.Add(Ui.At(Pair(d.Down, d.Up), 1));
             g.Children.Add(Ui.At(Pair(d.MinuteDown, d.MinuteUp), 2));
 
-            // канал: процент и полоска, как у дисков
-            double share = Share(Math.Max(d.Down, d.Up));
+            // канал: процент от канала именно этого дня (NET-02)
+            double ch = DayChannel(d);
+            double share = Share(d, Math.Max(d.Down, d.Up));
             var channel = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
             var pct = Line();
             pct.HorizontalAlignment = HorizontalAlignment.Right;
-            if (Channel > 0)
+            if (ch > 0)
             {
                 pct.Inlines.Add(Value(Math.Round(share).ToString("0", CultureInfo.InvariantCulture), share >= 90 ? danger : share >= 70 ? warn : t.Text));
                 pct.Inlines.Add(Unit("%"));
             }
             else pct.Inlines.Add(Unit("—"));
             channel.Children.Add(pct);
-            if (Channel > 0)
+            if (ch > 0)
             {
                 var bar = new Meter(t) { Height = 4, Width = 52, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 3, 0, 0) };
                 bar.Set(share, t.Level(share, 70, 90, t.NetDown));
@@ -219,7 +372,7 @@ namespace ResourcesWidget
             traffic.HorizontalAlignment = HorizontalAlignment.Right;
             g.Children.Add(Ui.At(traffic, 4));
 
-            // пинг: только значение; красным — были обрывы или отключения, жёлтым — высокий пинг или падение скорости соединения
+            // пинг: только значение; красным — были обрывы или отключения, жёлтым — высокий пинг или падение скорости кабеля
             var ping = Line();
             ping.HorizontalAlignment = HorizontalAlignment.Right;
             if (d.PingSent > d.PingLost)
@@ -238,7 +391,7 @@ namespace ResourcesWidget
 
         Brush PingBrush(DayPeaks d)
         {
-            return d.Outages + d.Disconnects > 0 ? danger : d.Lags > 0 || (d.LinkMin > 0 && d.LinkMin < d.LinkMax) ? warn : t.Text;
+            return d.RealOutages > 0 ? danger : d.Lags > 0 || (d.WiredLinkMin > 0 && d.WiredLinkMin < d.WiredLinkMax) ? warn : t.Text;
         }
 
         // Строка значений: числа одинаковой ширины.
@@ -286,11 +439,6 @@ namespace ResourcesWidget
             };
             if (tip != null) Ui.Tip(b, tip, tipStyle);
             return b;
-        }
-
-        double Share(double bytesPerSecond)
-        {
-            return Channel > 0 ? 100.0 * bytesPerSecond * 8 / Channel : 0;
         }
 
         // «↓ 34,9  ↑ 2,5 Мбит/с» — цветные стрелки, крупные числа, общая единица.
@@ -367,8 +515,9 @@ namespace ResourcesWidget
             }
             bool downBest = best.Down >= best.Up;
             double peak = downBest ? best.Down : best.Up;
+            double bestCh = DayChannel(best);
             tb.Inlines.Add(new Run((downBest ? "↓ " : "↑ ") + Rate(peak)) { FontSize = TextSize, FontWeight = FontWeights.SemiBold, Foreground = t.Text });
-            tb.Inlines.Add(Plain((Channel > 0 ? " (" + Fmt.Percent(Share(peak)) + ")" : "") + " " + best.Day.ToString("dd.MM", Ru) + At(peak, downBest ? best.DownAt : best.UpAt)));
+            tb.Inlines.Add(Plain((bestCh > 0 ? " (" + Fmt.Percent(Share(best, peak)) + ")" : "") + " " + best.Day.ToString("dd.MM", Ru) + At(peak, downBest ? best.DownAt : best.UpAt)));
             bool downMinute = bestMinute.MinuteDown >= bestMinute.MinuteUp;
             double minute = downMinute ? bestMinute.MinuteDown : bestMinute.MinuteUp;
             tb.Inlines.Add(Plain(" · 1" + Fmt.Nbsp + "мин: "));
@@ -388,8 +537,11 @@ namespace ResourcesWidget
         {
             var l = new List<string>();
             l.Add(d.Day.ToString("dddd, d MMMM yyyy", Ru));
+            l.Add("подключение: " + NetUi.FormatDayConnectionChip(d, state) + (!string.IsNullOrEmpty(d.Adapter) ? " (" + d.Adapter + ")" : ""));
             l.Add("пик за секунду: ↓ " + Rate(d.Down) + At(d.Down, d.DownAt) + " · ↑ " + Rate(d.Up) + At(d.Up, d.UpAt));
             l.Add("пик за минуту: ↓ " + Rate(d.MinuteDown) + At(d.MinuteDown, d.MinuteDownAt) + " · ↑ " + Rate(d.MinuteUp) + At(d.MinuteUp, d.MinuteUpAt));
+            if (d.TestDown > 0 || d.TestUp > 0)
+                l.Add("замер скорости: ↓ " + Rate(d.TestDown) + " · ↑ " + Rate(d.TestUp) + (d.TestPingMs > 0 ? " · пинг " + Fmt.Num(d.TestPingMs, 0) + " мс" : ""));
             l.Add("трафик: принято " + Fmt.Size(d.BytesDown) + " · отправлено " + Fmt.Size(d.BytesUp));
             if (d.LinkMax > 0) l.Add("соединение адаптера: " + LinkText(d));
             if (d.PingSent > 0) l.Add("пинг до интернета: " + PingText(d));
@@ -412,8 +564,8 @@ namespace ResourcesWidget
         static string ProblemsText(DayPeaks d)
         {
             return (d.Outages > 0 ? d.Outages + " " + Fmt.Plural(d.Outages, "обрыв", "обрыва", "обрывов") + " (всего " + Fmt.Duration(TimeSpan.FromSeconds(d.OutageSeconds)) + ")" : "обрывов нет")
-                + (d.Lags > 0 ? ", высокий пинг " + d.Lags + Fmt.Nbsp + Fmt.Plural(d.Lags, "раз", "раза", "раз") : "")
-                + (d.Disconnects > 0 ? ", сеть отключалась " + d.Disconnects + Fmt.Nbsp + Fmt.Plural(d.Disconnects, "раз", "раза", "раз") : "");
+                + (d.Disconnects > 0 ? ", сеть отключалась " + d.Disconnects + Fmt.Nbsp + Fmt.Plural(d.Disconnects, "раз", "раза", "раз") : "")
+                + (d.Lags > 0 ? ", просадки пинга " + d.Lags + Fmt.Nbsp + Fmt.Plural(d.Lags, "раз", "раза", "раз") : "");
         }
 
         static string Loss(int lost, int sent)
@@ -478,16 +630,36 @@ namespace ResourcesWidget
             var chips = new List<FrameworkElement>();
             if (d.LinkMax > 0)
             {
-                var c = d.LinkMin < d.LinkMax ? DotChip(t.Warn, (d.Adapter ?? "Сеть") + " · " + Fmt.LinkSpeed(d.LinkMin) + "…" + Fmt.LinkSpeed(d.LinkMax))
-                    : Chip((d.Adapter ?? "Сеть") + " · " + Fmt.LinkSpeed(d.LinkMax));
-                Ui.Tip(c, "Соединение адаптера: " + LinkText(d), tipStyle);
+                bool wiredDegraded = d.WiredLinkMin > 0 && d.WiredLinkMin < d.WiredLinkMax;
+                var c = wiredDegraded
+                    ? DotChip(t.Warn, NetUi.FormatDayConnectionChip(d, state))
+                    : Chip(NetUi.FormatDayConnectionChip(d, state));
+                Ui.Tip(c, "Адаптер: " + (d.Adapter ?? "Сеть") + " · соединение: " + LinkText(d)
+                    + (d.PeakChannelBps > 0 && d.PeakChannelBps != d.LinkMax ? "\nКанал в момент пика: " + Fmt.LinkSpeed(d.PeakChannelBps) : ""), tipStyle);
                 chips.Add(c);
             }
-            int outages = d.Outages + d.Disconnects;
+            int outages = d.RealOutages;
             chips.Add(outages > 0
                 ? DotChip(t.Danger, outages + Fmt.Nbsp + Fmt.Plural(outages, "обрыв", "обрыва", "обрывов"))
-                : d.Lags > 0 ? DotChip(t.Warn, "Обрывов нет, высокий пинг " + d.Lags + Fmt.Nbsp + Fmt.Plural(d.Lags, "раз", "раза", "раз"))
                 : DotChip(t.Ok, "Обрывов нет"));
+            if (d.Lags > 0)
+            {
+                var lc = DotChip(t.Warn, d.Lags + Fmt.Nbsp + Fmt.Plural(d.Lags, "просадка", "просадки", "просадок") + " пинга");
+                Ui.Tip(lc, "Высокий пинг дольше порога " + cfg.PingWarnMs + " мс (отдельно от обрывов связи)", tipStyle);
+                chips.Add(lc);
+            }
+            if (d.Day == DateTime.Today)
+            {
+                AddSpeedtestChips(chips, d);
+            }
+            else if (d.TestDown > 0 || d.TestUp > 0)
+            {
+                var p = Fmt.NetPair(d.TestDown, d.TestUp, cfg.NetworkBits);
+                var tc = Chip("⚡ ↓" + Fmt.Nbsp + p[0] + " ↑" + Fmt.Nbsp + p[1] + Fmt.Nbsp + p[2]);
+                Ui.Tip(tc, "Замер скорости за этот день:\nполучение " + Rate(d.TestDown) + "\nотдача " + Rate(d.TestUp)
+                    + (d.TestPingMs > 0 ? "\nпинг " + Fmt.Num(d.TestPingMs, 0) + " мс" : ""), tipStyle);
+                chips.Add(tc);
+            }
             var counted = Chip("Учтено: " + Fmt.Span(TimeSpan.FromSeconds(d.Seconds)));
             Ui.Tip(counted, "Сколько времени в этот день работал виджет: только за это время есть данные", tipStyle);
             chips.Add(counted);
@@ -498,14 +670,14 @@ namespace ResourcesWidget
         {
             return "Пик за 1 с — самый быстрый момент; в скобках — когда он был.\n"
                 + "Пик за 1 мин — самая высокая средняя скорость за минуту: устойчивая нагрузка.\n"
-                + "Трафик и канал — сколько принято и отправлено и какую долю канала занял пик за секунду"
-                + (cfg.InternetMbps > 0 ? " (канал — тариф из config.json)." : " (канал — скорость соединения; тариф: \"internetMbps\" в config.json).") + "\n"
+                + "Трафик и канал — сколько принято и отправлено и какую долю канала этого дня занял пик за секунду"
+                + (cfg.InternetMbps > 0 ? " (канал — тариф из config.json)." : " (канал — скорость соединения в момент пика; тариф: \"internetMbps\" в config.json).") + "\n"
                 + "Пинг и потери — средний и наибольший пинг до интернета и потери пакетов до интернета и до роутера.\n"
                 + "График скорости: заливка — средняя скорость получения за минуту, линия — отдачи, бледная линия — пик за секунду в этой минуте.\n"
                 + "График пинга: заливка — пинг до интернета, линия — до роутера, красные отметки — потери пакетов.\n"
                 + "Пропуски на графиках — время, когда компьютер был выключен или виджет не работал.\n"
-                + "События: смена скорости соединения, отключение сети, обрыв (3 пинга подряд без ответа; если роутер отвечал — сбой у провайдера), "
-                + "высокий пинг (3 ответа подряд дольше " + cfg.PingWarnMs + " мс).";
+                + "События: смена подключения, отключение сети, обрыв (3 пинга подряд без ответа), "
+                + "высокий пинг (с гистерезисом закрытия) и выполненные замеры скорости.";
         }
 
         void AddCard(Grid grid, int row, int column, string title, TextBlock value)
@@ -547,9 +719,9 @@ namespace ResourcesWidget
             tb.Inlines.Add(Arrow(Glyph.Up, up));
             tb.Inlines.Add(Value(Fmt.Nbsp + upp[0], t.Text, CardValueSize));
             tb.Inlines.Add(Unit(upp[1]));
-            if (Channel > 0)
+            if (DayChannel(d) > 0)
             {
-                double share = Share(Math.Max(d.Down, d.Up));
+                double share = Share(d, Math.Max(d.Down, d.Up));
                 tb.Inlines.Add(Plain(" (пик канала "));
                 tb.Inlines.Add(new Run(Fmt.Percent(share)) { FontSize = TextSize, FontWeight = FontWeights.SemiBold, Foreground = share >= 90 ? danger : share >= 70 ? warn : t.Text });
                 tb.Inlines.Add(Plain(")"));
@@ -636,7 +808,9 @@ namespace ResourcesWidget
             {
                 var g = Ui.Columns(Ui.Px(14), Ui.Px(68), Ui.Star);
                 g.Margin = new Thickness(0, 2, 0, 1);
-                g.Children.Add(new System.Windows.Shapes.Ellipse { Width = 7, Height = 7, Fill = e.Bad ? danger : Theme.B(t.Info), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 6, 0, 0) });
+                Brush dotBrush = e.Bad ? (e.Kind == "lag" || e.Kind == "link" ? warn : danger)
+                    : (e.Kind == "speedtest" ? Theme.B(t.Ok) : Theme.B(t.Info));
+                g.Children.Add(new System.Windows.Shapes.Ellipse { Width = 7, Height = 7, Fill = dotBrush, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 6, 0, 0) });
                 var time = Line();
                 time.VerticalAlignment = VerticalAlignment.Top;
                 time.Inlines.Add(Plain(e.Start.ToString("HH:mm:ss", CultureInfo.InvariantCulture)));
@@ -659,7 +833,7 @@ namespace ResourcesWidget
             };
         }
 
-        // Плашка с цветной точкой: «● Без перебоев».
+        // Плашка с цветной точкой: «● Без обрывов».
         Border DotChip(Color dot, string text)
         {
             var sp = new StackPanel { Orientation = Orientation.Horizontal };
