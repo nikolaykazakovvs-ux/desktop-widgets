@@ -2796,6 +2796,8 @@ static class NetworkOverhaulTests
             "m2: Bluetooth PAN must not be a cable");
         soft(NetTransportClassifier.Classify(6, 10, "Bluetooth Network Connection", "Bluetooth Device (Personal Area Network)", "BTH\\MS_BTHPAN\\6", "BthPan", 3000000L, false, null, "192.168.44.1").ToString() == "Bluetooth",
             "m2: Bluetooth PAN must be classified as Bluetooth");
+        soft(NetTransportClassifier.Classify(71, 9, "Wi-Fi", "Example 802.11ac Wireless LAN + Bluetooth USB Adapter", "USB\\VID_0000&PID_0000\\1", "examplewlan", 433300000L, false, "HomeNet", "192.168.1.1") == NetTransportKind.Wifi,
+            "m2: a combo Wi-Fi + Bluetooth adapter on an 802.11 interface must stay Wi-Fi");
         soft(NetTransportClassifier.Classify(6, 18, "Ethernet 3", "Generic Wired WAN Adapter", "", "", 100000000L, false, null, null) != NetTransportKind.Wwan,
             "m2: physical medium 18 is not a mobile network");
         soft(NetTransportClassifier.Classify(6, 0, "Ethernet 5", "ProviderB USB Gigabit Ethernet Adapter", "USB\\VID_1234&PID_0003\\1", "usbdrv", 1000000000L, false, null, "192.168.1.1") == NetTransportKind.WiredEthernet,

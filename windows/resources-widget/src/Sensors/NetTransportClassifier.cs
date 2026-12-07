@@ -139,8 +139,11 @@ namespace ResourcesWidget
             if (IsVpnInterface(ifType, name, desc, svc))
                 return NetTransportKind.VpnTunnel;
 
-            // 2a. Bluetooth PAN (физическая среда 10, драйвер BthPan): это не кабель
-            if (physicalMedium == 10 || EqualsAny(svc, "BthPan") || Contains(desc, "Bluetooth"))
+            // 2a. Bluetooth PAN (физическая среда 10, драйвер BthPan): это не кабель.
+            // Слово «Bluetooth» в описании учитывается только для не-802.11 интерфейса: у комбинированных
+            // адаптеров Wi-Fi + Bluetooth оно есть в описании, но интерфейс остаётся Wi-Fi.
+            bool is80211 = ifType == 71 || physicalMedium == 9 || physicalMedium == 1;
+            if (physicalMedium == 10 || EqualsAny(svc, "BthPan") || (!is80211 && Contains(desc, "Bluetooth")))
                 return NetTransportKind.Bluetooth;
 
             // 3. Wi-Fi (роутер или раздача с телефона, включая внешние USB Wi-Fi адаптеры)
