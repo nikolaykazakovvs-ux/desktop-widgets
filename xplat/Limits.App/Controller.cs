@@ -82,7 +82,7 @@ namespace DesktopWidgets.Limits.App
                 configured.Add(new Provider(service, collect, collectWithQuota));
             }
 
-            var claude = new ClaudeCollector(Runner, Paths, Log);
+            var claude = new ClaudeCollector(Runner, fixture ? new FixturePaths(Paths) : Paths, Log);
             Add(ServiceConfig.ClaudeDefaults(), o.ClaudeCommand, claude.Collect, (svc, gen, publish, _) => claude.Collect(svc, gen, publish));
             if (!fixture)
             {
@@ -394,6 +394,14 @@ namespace DesktopWidgets.Limits.App
     public enum CliConnectionState { Checking, Connected, NeedsLogin, NotFound, Failed }
 
     public sealed record CliConnection(string Id, CliConnectionState State, string Executable, string Detail, string Plan);
+
+    sealed class FixturePaths(IAppPaths inner) : IAppPaths
+    {
+        public string ConfigDirectory => inner.ConfigDirectory;
+        public string TelemetryDirectory => inner.TelemetryDirectory;
+        public IEnumerable<string> ClaudeDesktopHistoryCandidates() => inner.ClaudeDesktopHistoryCandidates();
+        public string ClaudeCliStatePath() => null;
+    }
 
     // Тестовый источник: ответ get_usage из файла вместо настоящего CLI (для снимков экрана без личного аккаунта).
     sealed class FixtureRunner : IProcessRunner

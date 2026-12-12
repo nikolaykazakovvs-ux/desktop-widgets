@@ -16,11 +16,14 @@ namespace DesktopWidgets.Limits.Platform
     // Оба виджета публикуют в каталог Bridge. Настройки xplat живут отдельно.
     public sealed class AppPaths : IAppPaths
     {
-        public AppPaths(string telemetryDir = null, string configDir = null)
+        readonly string claudeCliStatePath;
+
+        public AppPaths(string telemetryDir = null, string configDir = null, string claudeCliStatePath = null)
         {
             ConfigDirectory = configDir ?? Path.Combine(StandardRoot(), "limits-xplat");
             string configured = Environment.GetEnvironmentVariable("DESKTOP_WIDGETS_TELEMETRY_DIR");
             TelemetryDirectory = telemetryDir ?? (string.IsNullOrEmpty(configured) ? StandardTelemetryDirectory() : configured);
+            this.claudeCliStatePath = claudeCliStatePath ?? (string.IsNullOrEmpty(Os.Home) ? null : Path.Combine(Os.Home, ".claude.json"));
         }
 
         // Preserve relative CLI paths; let the publisher report an invalid explicit path in the UI.
@@ -73,7 +76,7 @@ namespace DesktopWidgets.Limits.Platform
             }
         }
 
-        public string ClaudeCliStatePath() => string.IsNullOrEmpty(Os.Home) ? null : Path.Combine(Os.Home, ".claude.json");
+        public string ClaudeCliStatePath() => claudeCliStatePath;
     }
 
     public sealed class FileLog : ILog

@@ -124,9 +124,14 @@ namespace DesktopWidgets.Limits.Core.Claude
 
         const long MaxCliStateBytes = 16 * 1024 * 1024;
         const long MinValidEpochMs = 1577836800000L; // 2020-01-01T00:00:00Z
-        static readonly string[] KnownLimitKeys =
+        static readonly (string Key, string PoolId, string WindowId)[] KnownLimits =
         {
-            "five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "seven_day_cowork", "seven_day_oauth_apps"
+            ("five_hour", "subscription.general", "five_hour"),
+            ("seven_day", "subscription.general", "seven_day"),
+            ("seven_day_opus", "subscription.opus", "seven_day"),
+            ("seven_day_sonnet", "subscription.sonnet", "seven_day"),
+            ("seven_day_cowork", "subscription.cowork", "seven_day"),
+            ("seven_day_oauth_apps", "subscription.oauth_apps", "seven_day")
         };
 
         void ApplyVerifiedCliTimestamp(ServiceSnapshot snap, object data, string exe)
@@ -135,16 +140,19 @@ namespace DesktopWidgets.Limits.Core.Claude
             string statePath = paths.ClaudeCliStatePath();
             if (string.IsNullOrEmpty(statePath)) return;
             DateTime nowUtc = utcNow().ToUniversalTime();
-            if (!TryReadVerifiedCliTimestamp(statePath, data, nowUtc, out DateTime measuredUtc)) return;
+            if (!TryReadVerifiedCliTimestamp(statePath, data, nowUtc, out DateTime measuredUtc, out var verifiedPairs)) return;
             snap.ObservationTimeUnknown = false;
             snap.DataTime = measuredUtc;
             foreach (var bar in snap.Bars)
-                if (bar.Quota != null) bar.Quota.MeasuredAt = measuredUtc;
+                if (bar.Quota != null && verifiedPairs.Contains((bar.Quota.PoolId, bar.Quota.WindowId)))
+                    bar.Quota.MeasuredAt = measuredUtc;
         }
 
-        internal static bool TryReadVerifiedCliTimestamp(string statePath, object data, DateTime nowUtc, out DateTime measuredUtc)
+        internal static bool TryReadVerifiedCliTimestamp(string statePath, object data, DateTime nowUtc,
+            out DateTime measuredUtc, out HashSet<(string PoolId, string WindowId)> verifiedPairs)
         {
             measuredUtc = default;
+            verifiedPairs = null;
             var rateLimits = Json.Obj(Json.Get(data, "rate_limits"));
             if (rateLimits == null) return false;
             try
@@ -163,21 +171,22 @@ namespace DesktopWidgets.Limits.Core.Claude
                 if (candidate > nowUtc.ToUniversalTime()) return false;
                 if (!cached.TryGetProperty("utilization", out var cachedUtil) || cachedUtil.ValueKind != JsonValueKind.Object) return false;
 
-                int matched = 0;
-                foreach (string key in KnownLimitKeys)
+                var matched = new HashSet<(string PoolId, string WindowId)>();
+                foreach (var entry in KnownLimits)
                 {
-                    var fromUsage = ReadUsageWindow(rateLimits, key);
-                    var fromState = ReadCachedWindow(cachedUtil, key);
+                    var fromUsage = ReadUsageWindow(rateLimits, entry.Key);
+                    var fromState = ReadCachedWindow(cachedUtil, entry.Key);
                     if (fromUsage.Has != fromState.Has) return false;
                     if (!fromUsage.Has) continue;
                     if (Math.Abs(fromUsage.Util - fromState.Util) > 1e-6) return false;
                     if (fromUsage.ResetsAt.HasValue != fromState.ResetsAt.HasValue) return false;
                     if (fromUsage.ResetsAt.HasValue && Math.Abs((fromUsage.ResetsAt.Value.ToUniversalTime() - fromState.ResetsAt.Value.ToUniversalTime()).TotalSeconds) > 1.0)
                         return false;
-                    matched++;
+                    matched.Add((entry.PoolId, entry.WindowId));
                 }
-                if (matched == 0) return false;
+                if (matched.Count == 0) return false;
                 measuredUtc = candidate;
+                verifiedPairs = matched;
                 return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -266,6 +275,14 @@ namespace DesktopWidgets.Limits.Core.Claude
         void EnrichAfterQuota(ServiceSnapshot snap, ServiceConfig svc, string exe, int timeoutMs, Action<ServiceSnapshot> publishQuota)
         {
             snap.LastAttemptAt = utcNow();
+            if (snap.DataTime > snap.LastAttemptAt)
+            {
+                snap.DataTime = null;
+                snap.ObservationTimeUnknown = true;
+                snap.StatusText = "время неизвестно";
+                foreach (var bar in snap.Bars)
+                    if (bar.Quota != null) bar.Quota.MeasuredAt = null;
+            }
             publishQuota?.Invoke(snap.Clone());
             try { EnrichPlan(snap, svc, exe, timeoutMs); }
             catch (Exception ex) { log.Write("claude auth status: " + ex.GetType().Name); }

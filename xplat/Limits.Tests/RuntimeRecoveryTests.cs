@@ -183,7 +183,7 @@ public class RuntimeRecoveryTests
         var dir = Directory.CreateTempSubdirectory();
         try
         {
-            var paths = new AppPaths(Path.Combine(dir.FullName, "telemetry"), dir.FullName);
+            var paths = new AppPaths(Path.Combine(dir.FullName, "telemetry"), dir.FullName, claudeCliStatePath: "");
             using var runner = new ProcessRunner(new NullLog());
             using var controller = new Controller(new Options(), paths, new StateStore(dir.FullName), runner);
             string ps = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
