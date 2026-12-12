@@ -4,7 +4,7 @@ This is an alpha project under the [MIT License](LICENSE). It ships cross-platfo
 
 ## Useful bug reports
 
-Include the operating system and architecture, the widget, edition and version affected (AI Limits `xplat` 0.5.0, classic WPF 1.1.0 or System Resources), a minimal reproduction, expected/actual behavior and the exact source revision or release tag. For providers, include the CLI version and a **redacted structure**, not the full authenticated response. Distinguish fresh, stale and missing data. Hardware reports should name the sensor source and whether optional monitoring software was installed. For an update problem, add the application version and the last lines of `updates/update.log` from the profile directory after redacting paths.
+Include the operating system and architecture, the widget, edition and version affected (AI Limits `xplat` 0.5.1, classic WPF 1.1.0 or System Resources), a minimal reproduction, expected/actual behavior and the exact source revision or release tag. For providers, include the CLI version and a **redacted structure**, not the full authenticated response. Distinguish fresh, stale and missing data. Hardware reports should name the sensor source and whether optional monitoring software was installed. For an update problem, add the application version and the last lines of `updates/update.log` from the profile directory after redacting paths.
 
 Never attach credentials, tokens, account files, `state.json`, raw logs, network journals or private executable paths without inspecting and redacting them first. Do not paste provider secrets into an issue. Report a suspected secret exposure privately to the repository owner through an available private channel.
 
