@@ -1,20 +1,20 @@
 # Desktop Widgets
 
-[Русский](README.ru.md) · [Project page](https://nikolaykazakovvs-ux.github.io/desktop-widgets/) · [AI Limits guide](xplat/README.md) · [Release v0.5.0](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.5.0)
+[Русский](README.ru.md) · [Project page](https://nikolaykazakovvs-ux.github.io/desktop-widgets/) · [AI Limits guide](xplat/README.md) · [Release v0.5.1](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.5.1)
 
 **AI Limits** shows subscription usage, resets, credits and Codex token activity on Windows and macOS. **System Resources** is a separate Windows widget for hardware readings and network history. Both have a Russian-language interface.
 
 ## Download and run
 
-AI Limits v0.5.0 is out for Windows and macOS: the widget connects installed, signed-in provider CLIs by itself and the menu is flat again, as in 1.1. An installed 0.4.0 offers the update by itself. AI Limits includes the .NET runtime and updates itself from inside the application. Choose the archive for your machine and extract it.
+AI Limits v0.5.1 is out for Windows and macOS: Claude Code verifies observation timestamps against local CLI cache metadata when matching, so Widgets Bridge receives confirmed Claude quotas; the widget also connects installed, signed-in provider CLIs by itself and keeps the flat 1.1 menu. Installed 0.4.0 and 0.5.0 editions offer the update by themselves. AI Limits includes the .NET runtime and updates itself from inside the application. Choose the archive for your machine and extract it.
 
 | Application | Download | Start |
 | --- | --- | --- |
-| AI Limits v0.5.0 | [Windows x64](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.0/Limits-win-x64.zip) | Extract **all** files into a permanent folder and open `LimitsXplat.exe`. For an existing classic WPF installation, see the migration instructions below before the first launch. |
-| AI Limits v0.5.0 | [macOS · Apple Silicon](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.0/Limits-osx-arm64.zip) | Move `Лимиты.app` to Applications and open it in Finder. |
-| AI Limits v0.5.0 | [macOS · Intel](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.0/Limits-osx-x64.zip) | Move `Лимиты.app` to Applications and open it in Finder. |
+| AI Limits v0.5.1 | [Windows x64](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.1/Limits-win-x64.zip) | Extract **all** files into a permanent folder and open `LimitsXplat.exe`. For an existing classic WPF installation, see the migration instructions below before the first launch. |
+| AI Limits v0.5.1 | [macOS · Apple Silicon](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.1/Limits-osx-arm64.zip) | Move `Лимиты.app` to Applications and open it in Finder. |
+| AI Limits v0.5.1 | [macOS · Intel](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.1/Limits-osx-x64.zip) | Move `Лимиты.app` to Applications and open it in Finder. |
 
-The Mac bundles carry an ad hoc signature and have no Apple notarization. The Windows executable is unsigned. Checksums are in `SHA256SUMS.txt` on the [v0.5.0 release](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.5.0). Run the Mac app from Applications, not from Downloads: an update from a translocated app is refused.
+The Mac bundles carry an ad hoc signature and have no Apple notarization. The Windows executable is unsigned. Checksums are in `SHA256SUMS.txt` on the [v0.5.1 release](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.5.1). Run the Mac app from Applications, not from Downloads: an update from a translocated app is refused.
 
 The classic WPF editions require Windows 10/11 x64 and .NET Framework 4.8.
 
@@ -76,7 +76,7 @@ On 18 October 2026, the optional helper was installed on a real Windows host usi
 
 ## AI Limits
 
-### Windows and macOS · v0.5.0
+### Windows and macOS · v0.5.1
 
 On first start the widget finds installed provider CLIs that are already signed in and connects them automatically. **«Подключения и подписки…»** (Connections) shows each provider's status and offers sign-in, a CLI path picker and a rescan. Kimi reads the **Kimi Code CLI** session. If the card shows «Войти в Kimi Code», use that button to sign in.
 
@@ -122,7 +122,7 @@ Actual application interface; demo data. No personal account snapshot is shown.
 
 ## Data and privacy
 
-AI Limits v0.4.0 and later write `quotas-snapshot.json` (contract 1.0.0, same observations as the cards) to the canonical telemetry directory that the classic widget uses, with the same `source_id` (`limits-widget`): `%LOCALAPPDATA%\DesktopWidgets\telemetry\quotas-snapshot.json` on Windows and `~/Library/Application Support/DesktopWidgets/telemetry/quotas-snapshot.json` on macOS. Only one widget writes at a time; the other waits. Settings, `widget.log` and the update log (`updates/update.log`) are kept in the separate profile `<Root>/limits-xplat`. A provider value without a confirmed observation time remains unknown in quota telemetry. [Snapshot details](xplat/README.md#снимок-квот).
+AI Limits v0.4.0 and later write `quotas-snapshot.json` (contract 1.0.0, same observations as the cards) to the canonical telemetry directory that the classic widget uses, with the same `source_id` (`limits-widget`): `%LOCALAPPDATA%\DesktopWidgets\telemetry\quotas-snapshot.json` on Windows and `~/Library/Application Support/DesktopWidgets/telemetry/quotas-snapshot.json` on macOS. Only one widget writes at a time; the other waits. Settings, `widget.log` and the update log (`updates/update.log`) are kept in the separate profile `<Root>/limits-xplat`. Claude Code verifies observation time from local CLI cache metadata when matching; any provider value without a confirmed observation time remains unknown in quota telemetry. [Snapshot details](xplat/README.md#снимок-квот).
 
 The classic WPF editions store settings and journals beside the applications. AI Limits 1.1.0 also publishes a private `%LOCALAPPDATA%\DesktopWidgets\telemetry\quotas-snapshot.json` (contract 1.0.0, current user only); the Resources source on `main` adds `hardware-snapshot.json` there, which the released Resources 1.1.1 does not include yet. Resources probes its configured ping host, reads the protected local sensor file and can query independently configured external sensors; limits queries explicitly enabled sources. Exports can include device/process/adapter names, paths and activity history. Inspect and redact before sharing. Personal configuration, account data and logs are excluded from the repository and public archives.
 

@@ -1,20 +1,20 @@
 # Виджеты рабочего стола
 
-[English](README.md) · [Страница проекта](https://nikolaykazakovvs-ux.github.io/desktop-widgets/) · [Руководство по «Лимитам»](xplat/README.md) · [Релиз v0.5.0](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.5.0)
+[English](README.md) · [Страница проекта](https://nikolaykazakovvs-ux.github.io/desktop-widgets/) · [Руководство по «Лимитам»](xplat/README.md) · [Релиз v0.5.1](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.5.1)
 
 **«Лимиты нейросетей»** показывают расход подписок, сбросы, кредиты и активность Codex в Windows и macOS. **«Системные ресурсы»** — отдельный виджет для Windows с показаниями компьютера и журналом сети. Интерфейс обоих приложений на русском языке.
 
 ## Скачать и запустить
 
-Для Windows и macOS вышли «Лимиты» v0.5.0: виджет сам подключает установленные CLI с выполненным входом, меню снова плоское, как в 1.1. Установленная 0.4.0 предложит обновление сама. В «Лимиты» уже входят .NET и обновление из самого приложения. Скачайте архив для своего компьютера и распакуйте его.
+Для Windows и macOS вышли «Лимиты» v0.5.1: Claude Code сверяет время наблюдения с локальным кэшем CLI при совпадении окон и отдаёт подтверждённые квоты в Мост виджетов; виджет сам подключает установленные CLI с выполненным входом, а меню плоское, как в 1.1. Установленные 0.4.0 и 0.5.0 предложат обновление сами. В «Лимиты» уже входят .NET и обновление из самого приложения. Скачайте архив для своего компьютера и распакуйте его.
 
 | Приложение | Загрузка | Как начать |
 | --- | --- | --- |
-| Лимиты v0.5.0 | [Windows x64](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.0/Limits-win-x64.zip) | Распакуйте **всё** содержимое архива в постоянную папку и откройте `LimitsXplat.exe`. Если у вас есть классический WPF-виджет и вы хотите перенести настройки, сначала выполните команду переноса ниже. |
-| Лимиты v0.5.0 | [macOS · Apple Silicon](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.0/Limits-osx-arm64.zip) | Перенесите `Лимиты.app` в «Программы» и откройте через Finder. |
-| Лимиты v0.5.0 | [macOS · Intel](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.0/Limits-osx-x64.zip) | Перенесите `Лимиты.app` в «Программы» и откройте через Finder. |
+| Лимиты v0.5.1 | [Windows x64](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.1/Limits-win-x64.zip) | Распакуйте **всё** содержимое архива в постоянную папку и откройте `LimitsXplat.exe`. Если у вас есть классический WPF-виджет и вы хотите перенести настройки, сначала выполните команду переноса ниже. |
+| Лимиты v0.5.1 | [macOS · Apple Silicon](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.1/Limits-osx-arm64.zip) | Перенесите `Лимиты.app` в «Программы» и откройте через Finder. |
+| Лимиты v0.5.1 | [macOS · Intel](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.1/Limits-osx-x64.zip) | Перенесите `Лимиты.app` в «Программы» и откройте через Finder. |
 
-У приложения для Mac подпись ad hoc без нотаризации Apple. Исполняемый файл для Windows без цифровой подписи. Контрольные суммы лежат в `SHA256SUMS.txt` на [странице релиза v0.5.0](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.5.0). Приложение для Mac запускайте из «Программ», а не из загрузок: из «переселённого» системой приложения обновление не выполняется.
+У приложения для Mac подпись ad hoc без нотаризации Apple. Исполняемый файл для Windows без цифровой подписи. Контрольные суммы лежат в `SHA256SUMS.txt` на [странице релиза v0.5.1](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.5.1). Приложение для Mac запускайте из «Программ», а не из загрузок: из «переселённого» системой приложения обновление не выполняется.
 
 Классические WPF-виджеты требуют Windows 10/11 x64 и .NET Framework 4.8.
 
@@ -76,7 +76,7 @@
 
 ## Лимиты нейросетей
 
-### Windows и macOS · v0.5.0
+### Windows и macOS · v0.5.1
 
 При первом запуске виджет сам находит установленные CLI с выполненным входом и подключает их. Остальное — в **«Подключения и подписки…»**: статус каждого сервиса, «Войти…», «Указать путь…», «Найти CLI снова». Kimi использует профиль **Kimi Code CLI**. Если карточка предлагает «Войти в Kimi Code», нажмите кнопку и завершите вход.
 
@@ -122,7 +122,7 @@
 
 ## Данные и приватность
 
-«Лимиты», начиная с v0.4.0, берут данные карточек и `quotas-snapshot.json` (контракт 1.0.0) из одного наблюдения. Снимок публикуется в канонический каталог телеметрии, общий с классическим виджетом, с тем же `source_id` (`limits-widget`): в Windows `%LOCALAPPDATA%\DesktopWidgets\telemetry\quotas-snapshot.json`, в macOS `~/Library/Application Support/DesktopWidgets/telemetry/quotas-snapshot.json`. Одновременно пишет один виджет, второй ждёт. Настройки, `widget.log` и журнал обновлений (`updates/update.log`) лежат в отдельном профиле `<Root>/limits-xplat`. Если время наблюдения неизвестно, квота в телеметрии имеет статус `unknown`. [Правила публикации снимка](xplat/README.md#снимок-квот).
+«Лимиты», начиная с v0.4.0, берут данные карточек и `quotas-snapshot.json` (контракт 1.0.0) из одного наблюдения. Снимок публикуется в канонический каталог телеметрии, общий с классическим виджетом, с тем же `source_id` (`limits-widget`): в Windows `%LOCALAPPDATA%\DesktopWidgets\telemetry\quotas-snapshot.json`, в macOS `~/Library/Application Support/DesktopWidgets/telemetry/quotas-snapshot.json`. Одновременно пишет один виджет, второй ждёт. Настройки, `widget.log` и журнал обновлений (`updates/update.log`) лежат в отдельном профиле `<Root>/limits-xplat`. Для Claude Code при совпадении окон подтверждается исходное время из метаданных кэша CLI; если время наблюдения неизвестно, квота в телеметрии имеет статус `unknown`. [Правила публикации снимка](xplat/README.md#снимок-квот).
 
 Классические WPF-виджеты хранят настройки и журналы рядом с приложениями. Лимиты 1.1.0 также публикуют приватный снимок `%LOCALAPPDATA%\DesktopWidgets\telemetry\quotas-snapshot.json` (контракт 1.0.0, только текущий пользователь); исходники «Ресурсов» в `main` добавляют туда `hardware-snapshot.json`, в выпущенной версии 1.1.1 его пока нет. Ресурсы обращаются к выбранному узлу пинга и к локальному температурному помощнику; лимиты — к явно включённым источникам. Экспорт может содержать названия устройств, процессов, адаптеров, пути и историю активности; перед публикацией его нужно проверить и обезличить. Личные конфиги, аккаунты и журналы не входят в репозиторий или публичные архивы.
 

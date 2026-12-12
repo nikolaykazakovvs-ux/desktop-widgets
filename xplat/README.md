@@ -1,16 +1,16 @@
 # «Лимиты нейросетей» для Windows и macOS
 
-Виджет показывает окна расхода Claude Code, GPT / Codex, Kimi Code и Antigravity. Версия 0.5.0 вышла для Windows и macOS; установленная 0.4.0 предложит обновление сама. Виджет поставляется со встроенным .NET, интерфейсом на русском языке и обновлением внутри приложения. Это кросс-платформенная редакция на Avalonia и .NET 10; классическая редакция для Windows на WPF (.NET Framework 4.8) описана в [отдельном руководстве](../docs/limits-widget.md) и продолжает существовать.
+Виджет показывает окна расхода Claude Code, GPT / Codex, Kimi Code и Antigravity. Версия 0.5.1 вышла для Windows и macOS; установленная 0.4.0 или 0.5.0 предложит обновление сама. Виджет поставляется со встроенным .NET, интерфейсом на русском языке и обновлением внутри приложения. Это кросс-платформенная редакция на Avalonia и .NET 10; классическая редакция для Windows на WPF (.NET Framework 4.8) описана в [отдельном руководстве](../docs/limits-widget.md) и продолжает существовать.
 
 ## Установка и первый запуск
 
 | Компьютер | Архив | Что открыть |
 | --- | --- | --- |
-| Windows x64 · v0.5.0 | [Limits-win-x64.zip](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.0/Limits-win-x64.zip) | Распакуйте **всё** содержимое архива в постоянную папку и откройте `LimitsXplat.exe`. |
-| Mac с чипом Apple · v0.5.0 | [Limits-osx-arm64.zip](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.0/Limits-osx-arm64.zip) | Распакуйте архив, перенесите `Лимиты.app` в «Программы» и откройте в Finder. |
-| Mac с процессором Intel · v0.5.0 | [Limits-osx-x64.zip](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.0/Limits-osx-x64.zip) | Распакуйте архив, перенесите `Лимиты.app` в «Программы» и откройте в Finder. |
+| Windows x64 · v0.5.1 | [Limits-win-x64.zip](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.1/Limits-win-x64.zip) | Распакуйте **всё** содержимое архива в постоянную папку и откройте `LimitsXplat.exe`. |
+| Mac с чипом Apple · v0.5.1 | [Limits-osx-arm64.zip](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.1/Limits-osx-arm64.zip) | Распакуйте архив, перенесите `Лимиты.app` в «Программы» и откройте в Finder. |
+| Mac с процессором Intel · v0.5.1 | [Limits-osx-x64.zip](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.1/Limits-osx-x64.zip) | Распакуйте архив, перенесите `Лимиты.app` в «Программы» и откройте в Finder. |
 
-Какой у Mac процессор, можно посмотреть в меню Apple → «Об этом Mac». Сборки для Mac имеют подпись ad hoc без нотаризации Apple. Исполняемый файл для Windows без цифровой подписи. Контрольные суммы лежат в `SHA256SUMS.txt` на [странице релиза](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.5.0).
+Какой у Mac процессор, можно посмотреть в меню Apple → «Об этом Mac». Сборки для Mac имеют подпись ad hoc без нотаризации Apple. Исполняемый файл для Windows без цифровой подписи. Контрольные суммы лежат в `SHA256SUMS.txt` на [странице релиза](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.5.1).
 
 В Windows не удаляйте из папки `app-files.json`: по нему обновление отличает файлы приложения от ваших. Приложение для Mac запускайте из «Программ»: если открыть его прямо из загрузок, macOS может выполнить его из временного каталога (App Translocation), и обновление попросит переместить `Лимиты.app` в «Программы».
 
