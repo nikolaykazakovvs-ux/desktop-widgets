@@ -12,7 +12,7 @@ if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash -ne '1F519A22E471
 $signature = Get-AuthenticodeSignature -LiteralPath $driver
 if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=namazso\.eu') { throw 'PawnIO signature verification failed.' }
 & (Join-Path $here 'build-sensor.ps1') -PayloadDirectory $PayloadDirectory
-$out = Join-Path $root 'ResourcesWidgetSetup-1.1.1-x64.exe'
+$out = Join-Path $root 'ResourcesWidgetSetup-1.2.0-x64.exe'
 $refs = @('System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Xml.dll', 'System.Web.Extensions.dll', 'System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll','System.ServiceProcess.dll','Microsoft.CSharp.dll') | ForEach-Object { Join-Path $fw $_ }
 $resources = @(
     @((Join-Path $root 'ResourcesWidget.exe'), 'payload.ResourcesWidget.exe'),

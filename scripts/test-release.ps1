@@ -99,7 +99,7 @@ $fw = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319'
 
 if ($testResources) {
     $extract = Join-Path $results 'installer-payload'
-    $setup = Join-Path $artifacts 'ResourcesWidgetSetup-1.1.1-x64.exe'
+    $setup = Join-Path $artifacts 'ResourcesWidgetSetup-1.2.0-x64.exe'
     $p = Start-Process -FilePath $setup -ArgumentList @('--extract', ('"' + $extract + '"')) -WindowStyle Hidden -PassThru -Wait
     Assert ($p.ExitCode -eq 0) 'Installer payload extraction failed.'
     Assert (@(Get-ChildItem -LiteralPath $extract -File).Count -eq 5) 'Unexpected installer resources.'

@@ -21,7 +21,7 @@ namespace ResourcesWidget
         public static readonly FontFamily IconFont = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
         public static readonly GridLength Auto = GridLength.Auto;
         public static readonly GridLength Star = new GridLength(1, GridUnitType.Star);
-        static Style iconButtonStyle, chipButtonStyle;
+        static Style iconButtonStyle, chipButtonStyle, panelButtonStyle;
 
         public static GridLength Px(double v)
         {
@@ -97,6 +97,47 @@ namespace ResourcesWidget
             Tip(b, tip, tipStyle);
             System.Windows.Automation.AutomationProperties.SetName(b, tip);   // имя для экранного диктора и UI Automation
             return b;
+        }
+
+        // Плашка-кнопка: блок с фоном и рамкой, под мышью подсвечивается (пики сети → журнал).
+        public static Button PanelButton(UIElement content, Theme t)
+        {
+            var b = new Button();
+            b.Style = PanelButtonStyle();
+            b.Content = content;
+            b.Background = Theme.B(Theme.Alpha(t.Track.Color, 0.55));
+            b.BorderBrush = t.Separator;
+            b.Padding = new Thickness(8, 4, 8, 5);
+            return b;
+        }
+
+        static Style PanelButtonStyle()
+        {
+            if (panelButtonStyle != null) return panelButtonStyle;
+            panelButtonStyle = (Style)XamlReader.Parse(
+@"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='Button'>
+  <Setter Property='Focusable' Value='False'/>
+  <Setter Property='Cursor' Value='Hand'/>
+  <Setter Property='HorizontalContentAlignment' Value='Stretch'/>
+  <Setter Property='Template'>
+    <Setter.Value>
+      <ControlTemplate TargetType='Button'>
+        <Border x:Name='bd' Background='{TemplateBinding Background}' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='1' CornerRadius='7' Padding='{TemplateBinding Padding}'>
+          <ContentPresenter HorizontalAlignment='Stretch' VerticalAlignment='Center'/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property='IsMouseOver' Value='True'>
+            <Setter TargetName='bd' Property='Background' Value='{DynamicResource RW.Hover}'/>
+          </Trigger>
+          <Trigger Property='IsPressed' Value='True'>
+            <Setter TargetName='bd' Property='Opacity' Value='0.7'/>
+          </Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>");
+            return panelButtonStyle;
         }
 
         // Переключатель-пометка (сортировка процессов).
