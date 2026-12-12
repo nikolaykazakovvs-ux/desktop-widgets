@@ -72,6 +72,8 @@ namespace DesktopWidgets.Limits.Platform
                     break;
             }
         }
+
+        public string ClaudeCliStatePath() => string.IsNullOrEmpty(Os.Home) ? null : Path.Combine(Os.Home, ".claude.json");
     }
 
     public sealed class FileLog : ILog
