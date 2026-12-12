@@ -44,7 +44,7 @@ public class ConnectionTests
     static (Controller Controller, StateStore State, DirectoryInfo Dir) Create(Runner runner)
     {
         var dir = Directory.CreateTempSubdirectory();
-        var paths = new AppPaths(Path.Combine(dir.FullName, "telemetry"), dir.FullName);
+        var paths = new AppPaths(Path.Combine(dir.FullName, "telemetry"), dir.FullName, claudeCliStatePath: "");
         var state = new StateStore(dir.FullName);
         return (new Controller(new Options(), paths, state, runner), state, dir);
     }

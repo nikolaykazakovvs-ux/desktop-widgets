@@ -125,6 +125,260 @@ namespace DesktopWidgets.Limits.Tests
             Assert.DoesNotContain(log.Lines, line => line.Contains(canary, StringComparison.Ordinal));
         }
 
+        [Fact]
+        public void VerifiedCliStateTimestampPublishesConfirmedQuota()
+        {
+            const string canary = "secret-oauth-token-canary";
+            DateTime fetched = Now.AddSeconds(-2);
+            long fetchedMs = new DateTimeOffset(fetched).ToUnixTimeMilliseconds();
+            string statePath = Path.GetTempFileName();
+            try
+            {
+                File.WriteAllText(statePath,
+                    "{\"oauthAccount\":{\"token\":\"" + canary + "\"},\"cachedUsageUtilization\":{\"fetchedAtMs\":" + fetchedMs
+                    + ",\"utilization\":{\"seven_day\":{\"utilization\":42,\"resets_at\":\"2026-11-30T17:00:00.431459+00:00\"}}}}");
+                var runner = new Runner {
+                    UsageResponse = """
+                        {"type":"control_response","response":{"request_id":"lw-usage","subtype":"success",
+                        "response":{"rate_limits":{"seven_day":{"utilization":42,"resets_at":"2026-11-30T17:00:00.431459+00:00"}}}}}
+                        """
+                };
+                var log = new TestLog();
+                var snapshot = new ClaudeCollector(runner, new TestPaths { CliState = statePath }, log, () => Now)
+                    .Collect(ServiceConfig.ClaudeDefaults(), 1);
+
+                var bar = Assert.Single(snapshot.Bars);
+                Assert.False(snapshot.ObservationTimeUnknown);
+                Assert.Equal(fetched, snapshot.DataTime);
+                Assert.Equal(fetched, bar.Quota.MeasuredAt);
+                Assert.Equal(Fmt.Clock(fetched.ToLocalTime()), snapshot.StatusText);
+
+                var provider = QuotasProjection.ProjectProvider(snapshot);
+                var pool = Assert.Single(Assert.IsType<List<object>>(provider["pools"]));
+                var window = Assert.Single(Assert.IsType<List<object>>(Json.Get(pool, "windows")));
+                Assert.Equal("ok", provider["status"]);
+                Assert.Equal("ok", Json.Get(window, "status"));
+                Assert.Equal(42d, Json.Get(window, "used_percent"));
+                Assert.Equal(58d, Json.Get(window, "remaining_percent"));
+                Assert.Equal(QuotasProjection.Stamp(fetched), Json.Get(window, "measured_at"));
+                Assert.DoesNotContain(canary, snapshot.Message ?? string.Empty);
+                Assert.DoesNotContain(canary, snapshot.Source ?? string.Empty);
+                Assert.DoesNotContain(canary, Json.Serialize(provider, false));
+                Assert.DoesNotContain(log.Lines, line => line.Contains(canary, StringComparison.Ordinal));
+            }
+            finally { File.Delete(statePath); }
+        }
+
+        [Fact]
+        public void CachedCliStateKeepsOriginalFetchedTimestamp()
+        {
+            DateTime fetched = Now.AddSeconds(-45);
+            long fetchedMs = new DateTimeOffset(fetched).ToUnixTimeMilliseconds();
+            string statePath = Path.GetTempFileName();
+            try
+            {
+                File.WriteAllText(statePath,
+                    "{\"cachedUsageUtilization\":{\"fetchedAtMs\":" + fetchedMs
+                    + ",\"utilization\":{\"five_hour\":{\"utilization\":15,\"resets_at\":\"2026-11-28T13:00:00Z\"},\"seven_day\":{\"utilization\":42,\"resets_at\":\"2026-11-30T17:00:00Z\"}}}}");
+                var runner = new Runner {
+                    UsageResponse = """
+                        {"type":"control_response","response":{"request_id":"lw-usage","subtype":"success",
+                        "response":{"rate_limits":{"five_hour":{"utilization":15,"resets_at":"2026-11-28T13:00:00Z"},"seven_day":{"utilization":42,"resets_at":"2026-11-30T17:00:00Z"}}}}}
+                        """
+                };
+                var snapshot = new ClaudeCollector(runner, new TestPaths { CliState = statePath }, new TestLog(), () => Now)
+                    .Collect(ServiceConfig.ClaudeDefaults(), 1);
+
+                Assert.False(snapshot.ObservationTimeUnknown);
+                Assert.Equal(fetched, snapshot.DataTime);
+                Assert.All(snapshot.Bars, bar => Assert.Equal(fetched, bar.Quota.MeasuredAt));
+            }
+            finally { File.Delete(statePath); }
+        }
+
+        [Fact]
+        public void MismatchedCliStateFailsClosed()
+        {
+            long fetchedMs = new DateTimeOffset(Now.AddSeconds(-5)).ToUnixTimeMilliseconds();
+            string singleWindowUsage = """
+                {"type":"control_response","response":{"request_id":"lw-usage","subtype":"success",
+                "response":{"rate_limits":{"seven_day":{"utilization":42,"resets_at":"2026-11-30T17:00:00Z"}}}}}
+                """;
+            string twoWindowUsage = """
+                {"type":"control_response","response":{"request_id":"lw-usage","subtype":"success",
+                "response":{"rate_limits":{"five_hour":{"utilization":15,"resets_at":"2026-11-28T13:00:00Z"},"seven_day":{"utilization":42,"resets_at":"2026-11-30T17:00:00Z"}}}}}
+                """;
+            (string Usage, string State)[] cases = {
+                (singleWindowUsage, "{\"cachedUsageUtilization\":{\"fetchedAtMs\":" + fetchedMs + ",\"utilization\":{\"seven_day\":{\"utilization\":41,\"resets_at\":\"2026-11-30T17:00:00Z\"}}}}"),
+                (singleWindowUsage, "{\"cachedUsageUtilization\":{\"fetchedAtMs\":" + fetchedMs + ",\"utilization\":{\"seven_day\":{\"utilization\":42,\"resets_at\":\"2026-11-30T17:00:10Z\"}}}}"),
+                (singleWindowUsage, "{\"cachedUsageUtilization\":{\"fetchedAtMs\":" + fetchedMs + ",\"utilization\":{\"seven_day\":{\"utilization\":42}}}}"),
+                (singleWindowUsage, "{\"cachedUsageUtilization\":{\"fetchedAtMs\":" + fetchedMs + ",\"utilization\":{\"five_hour\":{\"utilization\":10,\"resets_at\":\"2026-11-28T13:00:00Z\"},\"seven_day\":{\"utilization\":42,\"resets_at\":\"2026-11-30T17:00:00Z\"}}}}"),
+                (twoWindowUsage, "{\"cachedUsageUtilization\":{\"fetchedAtMs\":" + fetchedMs + ",\"utilization\":{\"seven_day\":{\"utilization\":42,\"resets_at\":\"2026-11-30T17:00:00Z\"}}}}")
+            };
+            foreach (var c in cases)
+            {
+                string statePath = Path.GetTempFileName();
+                try
+                {
+                    File.WriteAllText(statePath, c.State);
+                    var snapshot = new ClaudeCollector(new Runner { UsageResponse = c.Usage }, new TestPaths { CliState = statePath }, new TestLog(), () => Now)
+                        .Collect(ServiceConfig.ClaudeDefaults(), 1);
+
+                    Assert.True(snapshot.ObservationTimeUnknown);
+                    Assert.Null(snapshot.DataTime);
+                    Assert.All(snapshot.Bars, bar => Assert.Null(bar.Quota.MeasuredAt));
+                    var provider = QuotasProjection.ProjectProvider(snapshot);
+                    Assert.Equal("partial", provider["status"]);
+                    foreach (var pool in Assert.IsType<List<object>>(provider["pools"]))
+                        foreach (var window in Assert.IsType<List<object>>(Json.Get(pool, "windows")))
+                        {
+                            Assert.Equal("unknown", Json.Get(window, "status"));
+                            Assert.Null(Json.Get(window, "used_percent"));
+                        }
+                }
+                finally { File.Delete(statePath); }
+            }
+        }
+
+        [Fact]
+        public void FutureMalformedOrMissingCliStateFailsClosed()
+        {
+            const string canary = "secret-oauth-token-canary";
+            long futureMs = new DateTimeOffset(Now.AddSeconds(5)).ToUnixTimeMilliseconds();
+            string usageJson = """
+                {"type":"control_response","response":{"request_id":"lw-usage","subtype":"success",
+                "response":{"rate_limits":{"seven_day":{"utilization":42,"resets_at":"2026-11-30T17:00:00Z"}}}}}
+                """;
+            string[] badStates = {
+                "{\"oauthAccount\":{\"token\":\"" + canary + "\"},\"cachedUsageUtilization\":{\"fetchedAtMs\":" + futureMs + ",\"utilization\":{\"seven_day\":{\"utilization\":42,\"resets_at\":\"2026-11-30T17:00:00Z\"}}}}",
+                "{\"cachedUsageUtilization\":{\"fetchedAtMs\":1000,\"utilization\":{\"seven_day\":{\"utilization\":42,\"resets_at\":\"2026-11-30T17:00:00Z\"}}}}",
+                "{\"cachedUsageUtilization\":{\"fetchedAtMs\":" + new DateTimeOffset(Now.AddSeconds(-5)).ToUnixTimeMilliseconds() + ",\"utilization\":{}}}",
+                "{not-valid-json " + canary
+            };
+            foreach (string content in badStates)
+            {
+                string statePath = Path.GetTempFileName();
+                try
+                {
+                    File.WriteAllText(statePath, content);
+                    var log = new TestLog();
+                    var snapshot = new ClaudeCollector(new Runner { UsageResponse = usageJson }, new TestPaths { CliState = statePath }, log, () => Now)
+                        .Collect(ServiceConfig.ClaudeDefaults(), 1);
+
+                    Assert.True(snapshot.ObservationTimeUnknown);
+                    Assert.Null(snapshot.DataTime);
+                    Assert.DoesNotContain(canary, snapshot.Message ?? string.Empty);
+                    Assert.DoesNotContain(canary, snapshot.Source ?? string.Empty);
+                    Assert.DoesNotContain(canary, Json.Serialize(QuotasProjection.ProjectProvider(snapshot), false));
+                    Assert.DoesNotContain(log.Lines, line => line.Contains(canary, StringComparison.Ordinal));
+                }
+                finally { File.Delete(statePath); }
+            }
+
+            string missingPath = Path.Combine(Path.GetTempPath(), "missing-claude-" + Guid.NewGuid().ToString("N") + ".json");
+            var missingSnap = new ClaudeCollector(new Runner { UsageResponse = usageJson }, new TestPaths { CliState = missingPath }, new TestLog(), () => Now)
+                .Collect(ServiceConfig.ClaudeDefaults(), 1);
+            Assert.True(missingSnap.ObservationTimeUnknown);
+            Assert.Null(missingSnap.DataTime);
+        }
+
+        [Fact]
+        public void FixtureExecutableIgnoresCliState()
+        {
+            DateTime fetched = Now.AddSeconds(-2);
+            long fetchedMs = new DateTimeOffset(fetched).ToUnixTimeMilliseconds();
+            string statePath = Path.GetTempFileName();
+            try
+            {
+                File.WriteAllText(statePath,
+                    "{\"cachedUsageUtilization\":{\"fetchedAtMs\":" + fetchedMs
+                    + ",\"utilization\":{\"seven_day\":{\"utilization\":42,\"resets_at\":\"2026-11-30T17:00:00Z\"}}}}");
+                var runner = new Runner {
+                    Executable = "fixture:claude",
+                    UsageResponse = """
+                        {"type":"control_response","response":{"request_id":"lw-usage","subtype":"success",
+                        "response":{"rate_limits":{"seven_day":{"utilization":42,"resets_at":"2026-11-30T17:00:00Z"}}}}}
+                        """
+                };
+                var snapshot = new ClaudeCollector(runner, new TestPaths { CliState = statePath }, new TestLog(), () => Now)
+                    .Collect(ServiceConfig.ClaudeDefaults(), 1);
+
+                var bar = Assert.Single(snapshot.Bars);
+                Assert.True(snapshot.ObservationTimeUnknown);
+                Assert.Null(snapshot.DataTime);
+                Assert.Null(bar.Quota.MeasuredAt);
+            }
+            finally { File.Delete(statePath); }
+        }
+
+        [Fact]
+        public void UnverifiedModelScopedWindowStaysUnknownWhenTopLevelMatches()
+        {
+            DateTime fetched = Now.AddSeconds(-2);
+            long fetchedMs = new DateTimeOffset(fetched).ToUnixTimeMilliseconds();
+            string statePath = Path.GetTempFileName();
+            try
+            {
+                File.WriteAllText(statePath,
+                    "{\"cachedUsageUtilization\":{\"fetchedAtMs\":" + fetchedMs
+                    + ",\"utilization\":{\"seven_day\":{\"utilization\":42,\"resets_at\":\"2026-11-30T17:00:00Z\"}}}}");
+                var runner = new Runner {
+                    UsageResponse = """
+                        {"type":"control_response","response":{"request_id":"lw-usage","subtype":"success",
+                        "response":{"rate_limits":{"seven_day":{"utilization":42,"resets_at":"2026-11-30T17:00:00Z"},
+                        "model_scoped":[{"display_name":"Opus","key":"seven_day_opus","utilization":12,"resets_at":"2026-11-30T17:00:00Z"}]}}}}
+                        """
+                };
+                var snapshot = new ClaudeCollector(runner, new TestPaths { CliState = statePath }, new TestLog(), () => Now)
+                    .Collect(ServiceConfig.ClaudeDefaults(), 1);
+
+                Assert.Equal(2, snapshot.Bars.Count);
+                Assert.Equal(fetched, snapshot.Bars[0].Quota.MeasuredAt);
+                Assert.Null(snapshot.Bars[1].Quota.MeasuredAt);
+
+                var provider = QuotasProjection.ProjectProvider(snapshot);
+                Assert.Equal("partial", provider["status"]);
+                var pools = Assert.IsType<List<object>>(provider["pools"]);
+                var generalWindow = Assert.Single(Assert.IsType<List<object>>(Json.Get(pools.Single(p => (string)Json.Get(p, "pool_id") == "subscription.general"), "windows")));
+                var opusWindow = Assert.Single(Assert.IsType<List<object>>(Json.Get(pools.Single(p => (string)Json.Get(p, "pool_id") == "subscription.opus"), "windows")));
+                Assert.Equal("ok", Json.Get(generalWindow, "status"));
+                Assert.Equal("unknown", Json.Get(opusWindow, "status"));
+                Assert.Null(Json.Get(opusWindow, "used_percent"));
+            }
+            finally { File.Delete(statePath); }
+        }
+
+        [Fact]
+        public void ClockRollbackBetweenVerificationAndAttemptFailsClosed()
+        {
+            DateTime fetched = Now.AddSeconds(-2);
+            long fetchedMs = new DateTimeOffset(fetched).ToUnixTimeMilliseconds();
+            string statePath = Path.GetTempFileName();
+            try
+            {
+                File.WriteAllText(statePath,
+                    "{\"cachedUsageUtilization\":{\"fetchedAtMs\":" + fetchedMs
+                    + ",\"utilization\":{\"seven_day\":{\"utilization\":42,\"resets_at\":\"2026-11-30T17:00:00Z\"}}}}");
+                var runner = new Runner {
+                    UsageResponse = """
+                        {"type":"control_response","response":{"request_id":"lw-usage","subtype":"success",
+                        "response":{"rate_limits":{"seven_day":{"utilization":42,"resets_at":"2026-11-30T17:00:00Z"}}}}}
+                        """
+                };
+                int calls = 0;
+                DateTime Clock() => ++calls <= 2 ? Now : Now.AddSeconds(-10);
+                var snapshot = new ClaudeCollector(runner, new TestPaths { CliState = statePath }, new TestLog(), Clock)
+                    .Collect(ServiceConfig.ClaudeDefaults(), 1);
+
+                var bar = Assert.Single(snapshot.Bars);
+                Assert.True(snapshot.ObservationTimeUnknown);
+                Assert.Null(snapshot.DataTime);
+                Assert.Equal("время неизвестно", snapshot.StatusText);
+                Assert.Null(bar.Quota.MeasuredAt);
+            }
+            finally { File.Delete(statePath); }
+        }
+
         static ServiceSnapshot Collect(Runner runner, TestLog log)
             => new ClaudeCollector(runner, new TestPaths(), log, () => Now).Collect(ServiceConfig.ClaudeDefaults(), 1);
 
@@ -134,7 +388,7 @@ namespace DesktopWidgets.Limits.Tests
             string dir = Directory.CreateTempSubdirectory().FullName;
             try
             {
-                var paths = new AppPaths(Path.Combine(dir, "telemetry"), Path.Combine(dir, "state"));
+                var paths = new AppPaths(Path.Combine(dir, "telemetry"), Path.Combine(dir, "state"), claudeCliStatePath: "");
                 var state = new StateStore(paths.ConfigDirectory);
                 var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 using var release = new ManualResetEventSlim();
@@ -181,7 +435,7 @@ namespace DesktopWidgets.Limits.Tests
             var dir = Directory.CreateTempSubdirectory();
             try
             {
-                var paths = new AppPaths(Path.Combine(dir.FullName, "telemetry"), Path.Combine(dir.FullName, "config"));
+                var paths = new AppPaths(Path.Combine(dir.FullName, "telemetry"), Path.Combine(dir.FullName, "config"), claudeCliStatePath: "");
                 var runner = new Runner { UsageResponse = """
                     {"type":"control_response","response":{"request_id":"lw-usage","subtype":"success",
                     "response":{"rate_limits":{"seven_day":{"utilization":40}}}}}
@@ -242,9 +496,11 @@ namespace DesktopWidgets.Limits.Tests
         sealed class TestPaths : IAppPaths
         {
             public string History;
+            public string CliState;
             public string ConfigDirectory => throw new NotSupportedException();
             public string TelemetryDirectory => throw new NotSupportedException();
             public IEnumerable<string> ClaudeDesktopHistoryCandidates() => History == null ? Array.Empty<string>() : new[] { History };
+            public string ClaudeCliStatePath() => CliState;
         }
 
         sealed class TestLog : ILog

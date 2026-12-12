@@ -71,6 +71,7 @@ namespace DesktopWidgets.Limits.Core
         string ConfigDirectory { get; }        // config.json и state.json прототипа
         string TelemetryDirectory { get; }     // каталог quotas-snapshot.json (контракт 1.0.0)
         IEnumerable<string> ClaudeDesktopHistoryCandidates();
+        string ClaudeCliStatePath() => null;
     }
 
     public interface ILog

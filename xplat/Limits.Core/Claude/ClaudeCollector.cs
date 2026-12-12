@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using DesktopWidgets.Limits.Providers;
 
 namespace DesktopWidgets.Limits.Core.Claude
@@ -58,6 +60,7 @@ namespace DesktopWidgets.Limits.Core.Claude
             object data = ReadUsage(exe, timeoutMs, svc.MaxProcesses, out string guError);
             if (data != null && ClaudeParser.FillFromUsage(snap, data, utcNow().ToLocalTime()))
             {
+                ApplyVerifiedCliTimestamp(snap, data, exe);
                 FinishCliUsage(snap);
                 EnrichAfterQuota(snap, svc, exe, timeoutMs, publishQuota);
                 return snap;
@@ -114,7 +117,105 @@ namespace DesktopWidgets.Limits.Core.Claude
         {
             // Ни get_usage, ни /usage не различают исходное измерение и чтение кэша.
             snap.Status = SvcStatus.Ok;
-            snap.StatusText = snap.Bars.Any(bar => bar.Used.HasValue) ? "время наблюдения неизвестно" : "нет значений";
+            snap.StatusText = snap.DataTime.HasValue
+                ? Fmt.Clock(snap.DataTime.Value.ToLocalTime())
+                : snap.Bars.Any(bar => bar.Used.HasValue) ? "время наблюдения неизвестно" : "нет значений";
+        }
+
+        const long MaxCliStateBytes = 16 * 1024 * 1024;
+        const long MinValidEpochMs = 1577836800000L; // 2020-01-01T00:00:00Z
+        static readonly (string Key, string PoolId, string WindowId)[] KnownLimits =
+        {
+            ("five_hour", "subscription.general", "five_hour"),
+            ("seven_day", "subscription.general", "seven_day"),
+            ("seven_day_opus", "subscription.opus", "seven_day"),
+            ("seven_day_sonnet", "subscription.sonnet", "seven_day"),
+            ("seven_day_cowork", "subscription.cowork", "seven_day"),
+            ("seven_day_oauth_apps", "subscription.oauth_apps", "seven_day")
+        };
+
+        void ApplyVerifiedCliTimestamp(ServiceSnapshot snap, object data, string exe)
+        {
+            if (string.IsNullOrEmpty(exe) || exe.StartsWith("fixture:", StringComparison.Ordinal)) return;
+            string statePath = paths.ClaudeCliStatePath();
+            if (string.IsNullOrEmpty(statePath)) return;
+            DateTime nowUtc = utcNow().ToUniversalTime();
+            if (!TryReadVerifiedCliTimestamp(statePath, data, nowUtc, out DateTime measuredUtc, out var verifiedPairs)) return;
+            snap.ObservationTimeUnknown = false;
+            snap.DataTime = measuredUtc;
+            foreach (var bar in snap.Bars)
+                if (bar.Quota != null && verifiedPairs.Contains((bar.Quota.PoolId, bar.Quota.WindowId)))
+                    bar.Quota.MeasuredAt = measuredUtc;
+        }
+
+        internal static bool TryReadVerifiedCliTimestamp(string statePath, object data, DateTime nowUtc,
+            out DateTime measuredUtc, out HashSet<(string PoolId, string WindowId)> verifiedPairs)
+        {
+            measuredUtc = default;
+            verifiedPairs = null;
+            var rateLimits = Json.Obj(Json.Get(data, "rate_limits"));
+            if (rateLimits == null) return false;
+            try
+            {
+                var fi = new FileInfo(statePath);
+                if (!fi.Exists || fi.Length <= 0 || fi.Length > MaxCliStateBytes) return false;
+                using var fs = new FileStream(statePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var doc = JsonDocument.Parse(fs);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
+                if (!doc.RootElement.TryGetProperty("cachedUsageUtilization", out var cached) || cached.ValueKind != JsonValueKind.Object) return false;
+                if (!cached.TryGetProperty("fetchedAtMs", out var fetchedProp) || fetchedProp.ValueKind != JsonValueKind.Number
+                    || !fetchedProp.TryGetDouble(out double fetchedMs) || !double.IsFinite(fetchedMs)
+                    || fetchedMs < MinValidEpochMs || fetchedMs > DateTimeOffset.MaxValue.ToUnixTimeMilliseconds())
+                    return false;
+                DateTime candidate = DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Floor(fetchedMs)).UtcDateTime;
+                if (candidate > nowUtc.ToUniversalTime()) return false;
+                if (!cached.TryGetProperty("utilization", out var cachedUtil) || cachedUtil.ValueKind != JsonValueKind.Object) return false;
+
+                var matched = new HashSet<(string PoolId, string WindowId)>();
+                foreach (var entry in KnownLimits)
+                {
+                    var fromUsage = ReadUsageWindow(rateLimits, entry.Key);
+                    var fromState = ReadCachedWindow(cachedUtil, entry.Key);
+                    if (fromUsage.Has != fromState.Has) return false;
+                    if (!fromUsage.Has) continue;
+                    if (Math.Abs(fromUsage.Util - fromState.Util) > 1e-6) return false;
+                    if (fromUsage.ResetsAt.HasValue != fromState.ResetsAt.HasValue) return false;
+                    if (fromUsage.ResetsAt.HasValue && Math.Abs((fromUsage.ResetsAt.Value.ToUniversalTime() - fromState.ResetsAt.Value.ToUniversalTime()).TotalSeconds) > 1.0)
+                        return false;
+                    matched.Add((entry.PoolId, entry.WindowId));
+                }
+                if (matched.Count == 0) return false;
+                measuredUtc = candidate;
+                verifiedPairs = matched;
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                return false;
+            }
+        }
+
+        static (bool Has, double Util, DateTime? ResetsAt) ReadUsageWindow(IDictionary<string, object> rateLimits, string key)
+        {
+            if (Json.Obj(Json.Get(rateLimits, key)) == null) return (false, 0, null);
+            double? util = Json.Num(Json.Get(rateLimits, key + ".utilization"));
+            if (!util.HasValue || !double.IsFinite(util.Value) || util.Value < 0) return (false, 0, null);
+            return (true, util.Value, Json.Time(Json.Get(rateLimits, key + ".resets_at")));
+        }
+
+        static (bool Has, double Util, DateTime? ResetsAt) ReadCachedWindow(JsonElement cachedUtil, string key)
+        {
+            if (!cachedUtil.TryGetProperty(key, out var w) || w.ValueKind != JsonValueKind.Object) return (false, 0, null);
+            if (!w.TryGetProperty("utilization", out var u) || u.ValueKind != JsonValueKind.Number
+                || !u.TryGetDouble(out double uv) || !double.IsFinite(uv) || uv < 0)
+                return (false, 0, null);
+            DateTime? resetsAt = null;
+            if (w.TryGetProperty("resets_at", out var rp))
+            {
+                if (rp.ValueKind == JsonValueKind.String) resetsAt = Json.Time(rp.GetString());
+                else if (rp.ValueKind == JsonValueKind.Number && rp.TryGetDouble(out double rn)) resetsAt = Json.Time(rn);
+            }
+            return (true, uv, resetsAt);
         }
 
         bool TryDesktopHistory(ServiceSnapshot snap, string message)
@@ -174,6 +275,14 @@ namespace DesktopWidgets.Limits.Core.Claude
         void EnrichAfterQuota(ServiceSnapshot snap, ServiceConfig svc, string exe, int timeoutMs, Action<ServiceSnapshot> publishQuota)
         {
             snap.LastAttemptAt = utcNow();
+            if (snap.DataTime > snap.LastAttemptAt)
+            {
+                snap.DataTime = null;
+                snap.ObservationTimeUnknown = true;
+                snap.StatusText = "время неизвестно";
+                foreach (var bar in snap.Bars)
+                    if (bar.Quota != null) bar.Quota.MeasuredAt = null;
+            }
             publishQuota?.Invoke(snap.Clone());
             try { EnrichPlan(snap, svc, exe, timeoutMs); }
             catch (Exception ex) { log.Write("claude auth status: " + ex.GetType().Name); }
