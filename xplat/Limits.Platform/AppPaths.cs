@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using DesktopWidgets.Limits.Core;
 
 namespace DesktopWidgets.Limits.Platform
@@ -61,20 +62,46 @@ namespace DesktopWidgets.Limits.Platform
             switch (Os.Current)
             {
                 case OsKind.Windows:
-                    string packages = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Packages");
-                    if (Directory.Exists(packages))
-                        foreach (var d in Directory.GetDirectories(packages, "Claude_*"))
-                            yield return Path.Combine(d, "LocalCache", "Roaming", "Claude", "plan-usage-history.json");
-                    yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Claude", "plan-usage-history.json");
+                    foreach (var path in WindowsClaudeHistoryCandidates(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)))
+                        yield return path;
                     break;
                 case OsKind.MacOS:
-                    yield return Path.Combine(Os.Home, "Library", "Application Support", "Claude", "plan-usage-history.json");
+                    yield return Path.Combine(MacClaudeProfile(Os.Home), "plan-usage-history.json");
                     break;
                 default:
                     yield return Path.Combine(Os.Home, ".config", "Claude", "plan-usage-history.json");
                     break;
             }
         }
+
+        internal static IEnumerable<string> WindowsClaudeHistoryCandidates(string local, string roaming)
+        {
+            const string filename = "plan-usage-history.json";
+            foreach (var path in WindowsClaudeProfiles(local).Select(p => Path.Combine(p, filename)).OrderByDescending(File.GetLastWriteTimeUtc))
+                yield return path;
+            foreach (var path in WindowsClaudeMsixProfiles(local).Select(p => Path.Combine(p, filename)).OrderByDescending(File.GetLastWriteTimeUtc))
+                yield return path;
+            if (!string.IsNullOrEmpty(roaming)) yield return Path.Combine(roaming, "Claude", filename);
+        }
+
+        internal static IEnumerable<string> WindowsClaudeProfiles(string local) =>
+            string.IsNullOrEmpty(local) ? Array.Empty<string>() : ClaudeDirectories(Path.Combine(local, "Claude-Data"), "claude_*");
+
+        internal static IEnumerable<string> WindowsClaudeMsixProfiles(string local) =>
+            string.IsNullOrEmpty(local) ? Array.Empty<string>() : ClaudeDirectories(Path.Combine(local, "Packages"), "Claude_*")
+                .Select(p => Path.Combine(p, "LocalCache", "Roaming", "Claude"));
+
+        internal static string[] ClaudeDirectories(string root, string pattern)
+        {
+            try
+            {
+                return Directory.GetDirectories(root, pattern, new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint });
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Array.Empty<string>(); }
+        }
+
+        internal static string MacClaudeProfile(string home) => Path.Combine(home, "Library", "Application Support", "Claude");
 
         public string ClaudeCliStatePath() => claudeCliStatePath;
     }

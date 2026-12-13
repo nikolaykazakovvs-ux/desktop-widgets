@@ -95,6 +95,7 @@ namespace LimitsWidget
         public double? Fill;     // 0..1 — доля израсходованного, когда есть знаменатель
         public List<ExtraPart> Parts;   // разбивка; может быть null
         public DateTime? ExpiresAt;     // срок годности плашки: после него она не рисуется (null — бессрочная)
+        public bool CompactRow;
 
         public Dictionary<string, object> ToDict()
         {
@@ -107,6 +108,7 @@ namespace LimitsWidget
             d["accent"] = Accent;
             d["fill"] = Fill;
             d["expiresAt"] = ExpiresAt;
+            d["compactRow"] = CompactRow;
             d["parts"] = Parts != null ? Parts.Select(p => (object)p.ToDict()).ToList() : null;
             return d;
         }
@@ -122,6 +124,7 @@ namespace LimitsWidget
             e.Accent = Json.Str(Json.Get(d, "accent"));
             e.Fill = Json.Num(Json.Get(d, "fill"));
             e.ExpiresAt = Json.Time(Json.Get(d, "expiresAt"));
+            e.CompactRow = Json.Bool(Json.Get(d, "compactRow")) == true;
             var parts = Json.Arr(Json.Get(d, "parts"));
             if (parts != null)
             {

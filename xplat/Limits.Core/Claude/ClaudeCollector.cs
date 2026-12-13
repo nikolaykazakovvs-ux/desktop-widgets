@@ -19,13 +19,16 @@ namespace DesktopWidgets.Limits.Core.Claude
         readonly IAppPaths paths;
         readonly ILog log;
         readonly Func<DateTime> utcNow;
+        readonly IClaudeDuetReader duetReader;
 
-        public ClaudeCollector(IProcessRunner runner, IAppPaths paths, ILog log, Func<DateTime> utcNow = null)
+        public ClaudeCollector(IProcessRunner runner, IAppPaths paths, ILog log, Func<DateTime> utcNow = null,
+            IClaudeDuetReader duetReader = null)
         {
             this.runner = runner;
             this.paths = paths;
             this.log = log;
             this.utcNow = utcNow ?? (() => DateTime.UtcNow);
+            this.duetReader = duetReader;
         }
 
         public int AuthQueries { get; private set; }
@@ -37,6 +40,22 @@ namespace DesktopWidgets.Limits.Core.Claude
             var snap = NewSnap(svc, generation);
             try { return CollectCore(snap, svc, publishQuota); }
             finally { snap.LastAttemptAt ??= utcNow(); }
+        }
+
+        void AttachDuet(ServiceSnapshot snap, ServiceConfig svc, bool hasCliDuetRecord, ClaudeDuetCredit cliDuet)
+        {
+            if (snap.Status is not (SvcStatus.Ok or SvcStatus.Fixture)) return;
+            if (hasCliDuetRecord)
+                ClaudeParser.AddDuet(snap, cliDuet, utcNow());
+            else if (svc.AllowDesktopSession && duetReader != null)
+            {
+                try
+                {
+                    DateTime now = utcNow();
+                    ClaudeParser.AddDuet(snap, duetReader.Read(now), now);
+                }
+                catch (Exception ex) { log.Write("claude desktop duet: " + ex.GetType().Name); }
+            }
         }
 
         static ServiceSnapshot NewSnap(ServiceConfig svc, long generation)
@@ -53,15 +72,20 @@ namespace DesktopWidgets.Limits.Core.Claude
             if (exe == null)
             {
                 if (TryDesktopHistory(snap, "Claude Code CLI не найден. Показано последнее наблюдение приложения Claude."))
+                {
+                    AttachDuet(snap, svc, false, null);
                     return snap;
+                }
                 return Fail(snap, SvcStatus.NoData, "нет CLI", "Claude Code CLI не найден.");
             }
 
             object data = ReadUsage(exe, timeoutMs, svc.MaxProcesses, out string guError);
-            if (data != null && ClaudeParser.FillFromUsage(snap, data, utcNow().ToLocalTime()))
+            bool hasCliDuetRecord = ClaudeDuetCredit.TryRead(data, out var cliDuet);
+            if (data != null && ClaudeParser.FillSubscriptionFromUsage(snap, data, utcNow().ToLocalTime()))
             {
                 ApplyVerifiedCliTimestamp(snap, data, exe);
                 FinishCliUsage(snap);
+                AttachDuet(snap, svc, hasCliDuetRecord, cliDuet);
                 EnrichAfterQuota(snap, svc, exe, timeoutMs, publishQuota);
                 return snap;
             }
@@ -77,7 +101,10 @@ namespace DesktopWidgets.Limits.Core.Claude
                 snap.ActionLabel = "Войти в Claude Code";
                 snap.Attention = true;
                 if (TryDesktopHistory(snap, "Claude Code не подключён. Показано последнее наблюдение приложения Claude."))
+                {
+                    AttachDuet(snap, svc, hasCliDuetRecord, cliDuet);
                     return snap;
+                }
                 return Fail(snap, SvcStatus.Error, "нужен вход", "Войдите в Claude Code, чтобы увидеть лимиты подписки.");
             }
 
@@ -100,6 +127,7 @@ namespace DesktopWidgets.Limits.Core.Claude
 
             snap.Source = "claude /usage — лимиты тарифа Claude";
             FinishCliUsage(snap);
+            AttachDuet(snap, svc, hasCliDuetRecord, cliDuet);
             EnrichAfterQuota(snap, svc, exe, timeoutMs, publishQuota);
             return snap;
         }
@@ -220,9 +248,7 @@ namespace DesktopWidgets.Limits.Core.Claude
 
         bool TryDesktopHistory(ServiceSnapshot snap, string message)
         {
-            string history = ReadDesktopHistory();
-            if (history == null || !ClaudeParser.FillFromDesktopHistory(snap, history, utcNow().ToLocalTime()))
-                return false;
+            if (!ReadDesktopHistory(snap)) return false;
             snap.Source = "приложение Claude — история расхода";
             snap.Status = SvcStatus.Ok;
             snap.StatusText = Fmt.Clock(snap.DataTime.Value.ToLocalTime());
@@ -303,21 +329,29 @@ namespace DesktopWidgets.Limits.Core.Claude
             PlanResolver.Apply(snap, svc);
         }
 
-        string ReadDesktopHistory()
+        bool ReadDesktopHistory(ServiceSnapshot snap)
         {
             try
             {
-                string path = paths.ClaudeDesktopHistoryCandidates().Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
-                if (path == null) return null;
-                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var sr = new StreamReader(fs, Encoding.UTF8);
-                return sr.ReadToEnd();
+                foreach (string path in paths.ClaudeDesktopHistoryCandidates().Where(File.Exists))
+                {
+                    try
+                    {
+                        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        using var sr = new StreamReader(fs, Encoding.UTF8);
+                        if (ClaudeParser.FillFromDesktopHistory(snap, sr.ReadToEnd(), utcNow().ToLocalTime())) return true;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        log.Write("claude desktop history: " + ex.GetType().Name);
+                    }
+                }
             }
             catch (Exception ex)
             {
                 log.Write("claude desktop history: " + ex.GetType().Name);
-                return null;
             }
+            return false;
         }
     }
 }

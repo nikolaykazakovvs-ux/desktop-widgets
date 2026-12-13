@@ -73,12 +73,148 @@ namespace DesktopWidgets.Limits.Tests
                 "cedar_ember":{"grants":[{"resets_left":5,"ends_at":"2020-01-01T00:00:00Z"},{"resets_left":1,"ends_at":"2030-01-01T00:00:00Z"}]}}}
                 """), Now));
             Assert.Collection(snap.Extras, credit => Assert.Equal("$7.50 из $10", credit.Value),
-                spend => { Assert.Equal("нет данных", spend.Value); Assert.Null(spend.Fill); },
-                split => Assert.Equal("cowork", Assert.Single(split.Parts).Key),
+                spend => { Assert.Equal("Кредиты использования", spend.Label); Assert.Equal("нет данных", spend.Value); Assert.Null(spend.Fill); },
                 reset => Assert.Equal("1", reset.Value));
+            Assert.Equal("cowork", Assert.Single(Assert.Single(snap.Bars).Parts).Key);
             var wire = Json.Serialize(QuotasProjection.ProjectProvider(snap), false);
             Assert.DoesNotContain("cinder", wire);
             Assert.DoesNotContain("Usage credits", wire);
+        }
+
+        [Fact]
+        public void ExhaustedWeekShowsProductDetailsAndHidesInactiveModelAndFiveHourWindow()
+        {
+            const string reset = "2026-11-30T17:00:00Z";
+            var runner = new Runner { UsageResponse = WrapUsage("""
+                {"rate_limits":{
+                  "five_hour":null,"seven_day":{"utilization":100,"resets_at":"2026-11-30T17:00:00Z"},
+                  "limits":[{"id":"seven_day_fable","is_active":false},{"display_name":"Another inactive","is_active":false}],
+                  "model_scoped":[
+                    {"key":"seven_day_fable","display_name":"Fable","utilization":12},
+                    {"display_name":"Another inactive","utilization":15},
+                    {"display_name":"Active preview","utilization":30}],
+                  "seven_day_breakdown":{"rows":[
+                    {"key":"claude_code","percent":70},{"key":"chat","percent":20},{"key":"cowork","percent":8},
+                    {"key":"other","percent":2},{"key":"unknown","display_name":"private-canary","percent":5}]},
+                  "maple_sundial":{"state":"available","used_dollars":154.84,"limit_dollars":500}
+                }}
+                """) };
+            var root = Directory.CreateTempSubdirectory();
+            try
+            {
+                string path = Path.Combine(root.FullName, "cli.json");
+                long fetched = new DateTimeOffset(Now.AddSeconds(-10)).ToUnixTimeMilliseconds();
+                File.WriteAllText(path, "{\"cachedUsageUtilization\":{\"fetchedAtMs\":" + fetched
+                    + ",\"utilization\":{\"seven_day\":{\"utilization\":100,\"resets_at\":\"" + reset + "\"}}}}");
+                var snap = new ClaudeCollector(runner, new TestPaths { CliState = path }, new TestLog(), () => Now)
+                    .Collect(ServiceConfig.ClaudeDefaults(), 1);
+                Assert.Collection(snap.Bars,
+                    week =>
+                    {
+                        Assert.Equal("Неделя · все модели", week.Label);
+                        Assert.Equal(100, week.Used);
+                        Assert.Equal("5-часовое окно закрыто до сброса недели", week.Note);
+                        Assert.Equal("week-products", week.DetailsKey);
+                        Assert.Equal(new[] { "Claude Code", "Чаты", "Cowork", "Прочее" }, week.Parts.Select(p => p.Name));
+                    },
+                    preview => { Assert.Equal("Неделя · Active preview", preview.Label); Assert.True(preview.Informational); },
+                    duet => { Assert.Equal("$154.84 / $500", duet.Value); Assert.Null(duet.Quota); });
+                Assert.Empty(snap.Extras);
+                var projection = QuotasProjection.ProjectProvider(snap);
+                Assert.Equal("ok", projection["status"]);
+                var window = Assert.Single(Json.Arr(Json.Get(Assert.Single(Json.Arr(projection["pools"])), "windows")));
+                Assert.Equal("seven_day", Json.Get(window, "window_id"));
+                Assert.Equal(100, Json.Num(Json.Get(window, "used_percent")));
+                Assert.DoesNotContain("Active preview", Json.Serialize(projection, false));
+            }
+            finally { root.Delete(recursive: true); }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void CompactResetAndSpendingRowsRequireActiveBenefits(bool active)
+        {
+            string details = active ? """
+                "cedar_ember":{"grants":[{"usable_now":false,"resets_left":5},{"resets_left":1},{"usable_now":true,"resets_left":0}]},
+                "juniper_tide":{"available":2},"spend":{"enabled":true},"extra_usage":{"is_enabled":false}
+                """ : """
+                "cedar_ember":{"grants":[{"usable_now":false,"resets_left":5},{"resets_left":0}]},
+                "juniper_tide":{"available":0},"spend":{"enabled":false,"limit_dollars":500,"remaining_dollars":500},"extra_usage":{"is_enabled":false}
+                """;
+            var snapshot = Collect(new Runner { UsageResponse = WrapUsage(
+                "{\"rate_limits\":{\"five_hour\":null,\"seven_day\":{\"utilization\":90},"
+                + "\"seven_day_breakdown\":{\"rows\":[{\"key\":\"other\",\"percent\":0}]}," + details + "}}") }, new TestLog());
+            var week = Assert.Single(snapshot.Bars);
+            Assert.Null(week.Parts);
+            Assert.Null(week.Note);
+            if (!active) Assert.Empty(snapshot.Extras);
+            else Assert.Collection(snapshot.Extras,
+                e => { Assert.Equal("Кредиты использования", e.Label); Assert.True(e.CompactRow); },
+                e => { Assert.Equal("Бесплатный сброс лимита", e.Label); Assert.Equal("3", e.Value); Assert.True(e.CompactRow); });
+        }
+
+        [Theory]
+        [InlineData(false, false, 0, null)]
+        [InlineData(true, false, 1, "$12 / $500")]
+        [InlineData(true, true, 0, "$2 / $500")]
+        public void ReadsDesktopDuetOnlyWithOptInAndNoCliPromotion(bool enabled, bool cliPromo, int calls, string value)
+        {
+            string promo = cliPromo ? """{"state":"available","used_dollars":2,"limit_dollars":500}""" : "null";
+            var runner = new Runner { UsageResponse = WrapUsage(
+                "{\"rate_limits\":{\"seven_day\":{\"utilization\":25},\"maple_sundial\":" + promo + "}}") };
+            var reader = new TestDuetReader();
+            var config = ServiceConfig.ClaudeDefaults();
+            Assert.False(config.AllowDesktopSession);
+            config.AllowDesktopSession = enabled;
+            ServiceSnapshot early = null;
+            bool publishedBeforeAuth = false;
+            runner.BeforeAuth = () => publishedBeforeAuth = early != null;
+            var snapshot = new ClaudeCollector(runner, new TestPaths(), new TestLog(), () => Now, reader)
+                .Collect(config, 1, published => early = published);
+            Assert.Equal(calls, reader.Calls);
+            Assert.True(publishedBeforeAuth);
+            Assert.Equal(value, early.Bars.SingleOrDefault(b => b.Chip == "Duet")?.Value);
+            Assert.Equal(value, snapshot.Bars.SingleOrDefault(b => b.Chip == "Duet")?.Value);
+        }
+
+        [Theory]
+        [InlineData(false, false, SvcStatus.Error, CliConnectionState.NeedsLogin)]
+        [InlineData(true, false, SvcStatus.NoData, CliConnectionState.Failed)]
+        [InlineData(true, true, SvcStatus.NoData, CliConnectionState.Failed)]
+        public void DuetDoesNotAttachToUnsuccessfulQuotaPoll(bool loggedIn, bool cliPromo, SvcStatus status, CliConnectionState connection)
+        {
+            var runner = new Runner
+            {
+                Auth = new CliResult { ExitCode = loggedIn ? 0 : 1, StdOut = loggedIn ? """{"loggedIn":true}""" : """{"loggedIn":false}""" },
+                UsageResponse = cliPromo ? WrapUsage("""
+                    {"rate_limits":{"maple_sundial":{"state":"available","used_dollars":2,"limit_dollars":500}}}
+                    """) : null
+            };
+            var reader = new TestDuetReader();
+            var config = ServiceConfig.ClaudeDefaults();
+            config.AllowDesktopSession = true;
+
+            var snapshot = new ClaudeCollector(runner, new TestPaths(), new TestLog(), () => Now, reader)
+                .Collect(config, 1, _ => Assert.Fail("Unsuccessful quota poll was published early."));
+
+            Assert.Equal(status, snapshot.Status);
+            Assert.Equal(0, reader.Calls);
+            Assert.All(snapshot.Bars, bar => Assert.True(bar.Placeholder));
+            Assert.Equal(connection, Controller.Classify("claude", runner.Executable, snapshot).State);
+        }
+
+        static string WrapUsage(string json) =>
+            "{\"type\":\"control_response\",\"response\":{\"request_id\":\"lw-usage\",\"subtype\":\"success\",\"response\":" + json + "}}";
+
+        sealed class TestDuetReader : IClaudeDuetReader
+        {
+            public int Calls;
+            public ClaudeDuetCredit Read(DateTime now)
+            {
+                Calls++;
+                return new ClaudeDuetCredit(ClaudeDuetState.Available, 12, 500, 488, 2.4, now.AddDays(1), null, []);
+            }
         }
 
         [Fact]

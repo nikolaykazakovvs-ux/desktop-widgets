@@ -82,7 +82,8 @@ namespace DesktopWidgets.Limits.App
                 configured.Add(new Provider(service, collect, collectWithQuota));
             }
 
-            var claude = new ClaudeCollector(Runner, fixture ? new FixturePaths(Paths) : Paths, Log);
+            var claude = new ClaudeCollector(Runner, fixture ? new FixturePaths(Paths) : Paths, Log,
+                duetReader: fixture ? null : new ClaudeDesktopDuetReader());
             Add(ServiceConfig.ClaudeDefaults(), o.ClaudeCommand, claude.Collect, (svc, gen, publish, _) => claude.Collect(svc, gen, publish));
             if (!fixture)
             {

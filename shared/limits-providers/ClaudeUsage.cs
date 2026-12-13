@@ -67,6 +67,7 @@ namespace DesktopWidgets.Limits.Providers
 
             // get_usage may return a cached value without exposing its age. This also applies when cache_status is absent.
             var parsed = new ClaudeLimits { RateLimits = limits };
+            var availability = Json.Arr(Json.Get(limits, "limits")) ?? Json.Arr(Json.Get(data, "limits"));
             foreach (var known in KnownWindows)
             {
                 string key = known[0];
@@ -76,20 +77,41 @@ namespace DesktopWidgets.Limits.Providers
                     ValidPercent(Json.Num(Json.Get(window, "utilization"))), Json.Time(Json.Get(window, "resets_at"))));
             }
 
-            var modelScoped = Json.Arr(Json.Get(limits, "model_scoped"));
+            var modelScoped = Json.Arr(Json.Get(limits, "model_scoped")) ?? Json.Arr(Json.Get(data, "model_scoped"));
             if (modelScoped != null)
                 foreach (var entry in modelScoped)
                 {
                     string name = Json.Str(Json.Get(entry, "display_name"));
                     if (string.IsNullOrEmpty(name) || parsed.Windows.Any(w => w.WindowId == "seven_day" && w.Name == name)) continue;
                     // Marketing labels are for display only. A recognized provider key is needed for a contract pool.
-                    string key = Json.Str(Json.Get(entry, "key")) ?? Json.Str(Json.Get(entry, "id"));
+                    string key = LimitKey(entry);
+                    if (IsInactive(entry, availability, key, name)) continue;
                     string pool = key != null && key.StartsWith("seven_day_", StringComparison.Ordinal) ? PoolOf(key) : null;
                     var window = Window(false, pool, name, ValidPercent(Json.Num(Json.Get(entry, "utilization"))), Json.Time(Json.Get(entry, "resets_at")));
                     window.Model = name;
                     parsed.Windows.Add(window);
                 }
             return parsed.Windows.Count == 0 ? null : parsed;
+        }
+
+        static string LimitKey(object entry)
+        {
+            return Json.Str(Json.Get(entry, "key")) ?? Json.Str(Json.Get(entry, "id"))
+                ?? Json.Str(Json.Get(entry, "limit_key")) ?? Json.Str(Json.Get(entry, "limit_id"))
+                ?? Json.Str(Json.Get(entry, "name"));
+        }
+
+        static bool IsInactive(object entry, IList<object> limits, string key, string name)
+        {
+            if (Json.Bool(Json.Get(entry, "is_active")) == false) return true;
+            if (limits == null) return false;
+            // Match provider identity first. Some records expose only a display name.
+            var match = string.IsNullOrEmpty(key) ? null : limits.FirstOrDefault(limit =>
+                string.Equals(key, LimitKey(limit), StringComparison.OrdinalIgnoreCase));
+            if (match == null && !string.IsNullOrEmpty(name))
+                match = limits.FirstOrDefault(limit => string.Equals(name,
+                    Json.Str(Json.Get(limit, "display_name")) ?? Json.Str(Json.Get(limit, "name")), StringComparison.OrdinalIgnoreCase));
+            return Json.Bool(Json.Get(match, "is_active")) == false;
         }
 
         public static List<ProviderWindow> ParseText(string text, DateTime now)

@@ -158,6 +158,8 @@ namespace DesktopWidgets.Limits.App
             if (Json.Num(Json.Get(raw, "timeoutSeconds")) is double timeout) service.TimeoutSeconds = (int)Math.Clamp(timeout, 5, 3600);
             if (Json.Num(Json.Get(raw, "maxProcesses")) is double maximum) service.MaxProcesses = (int)Math.Clamp(maximum, 0, 65535);
             service.StartServer = Json.Bool(Json.Get(raw, "startServer")) ?? service.StartServer;
+            if (service.Id == "claude")
+                service.AllowDesktopSession = Json.Bool(Json.Get(raw, "allowDesktopSession")) == true;
             service.Enabled = setting.Enabled;
             service.Plan = setting.Plan;
             service.Url = setting.Url ?? service.Url;

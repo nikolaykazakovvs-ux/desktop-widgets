@@ -84,7 +84,7 @@
 | Процессы CLI | Job Object с завершением при закрытии; параметр `maxProcesses` действует | Группа процессов; `maxProcesses` не действует, при тайм-ауте завершается дерево CLI |
 | Запись снимка квот | Владелец и список доступа проверяются при записи; мьютекс и файл блокировки совместимы с классическим виджетом | Права `0600` на файл и `0700` на каталог, один писатель на файл через `flock` |
 | Файлы профиля | Обычный каталог пользователя | Каталог создаётся с правами `0700` |
-| Источник истории Claude Desktop | `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude` и `%APPDATA%\Claude` | `~/Library/Application Support/Claude` |
+| Источник истории Claude Desktop | `%LOCALAPPDATA%\Claude-Data\claude_*`, `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude` и `%APPDATA%\Claude` | `~/Library/Application Support/Claude` |
 | Обновление | Замена файлов по `app-files.json` с копиями в `.limits-update-backup`, помощник Windows PowerShell 5.1, запрос UAC при защищённой папке | Замена всего бандла (прежний — `Лимиты.app.bak`), проверка `codesign`, запрос пароля администратора при защищённой папке, отказ при запуске из App Translocation |
 | Источники по умолчанию для старого `state.json` без `providerDefaults` | Включены Claude и GPT / Codex | Включены все четыре провайдера |
 | Подпись | Исполняемый файл без цифровой подписи | Подпись ad hoc без нотаризации Apple |

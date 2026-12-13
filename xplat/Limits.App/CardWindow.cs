@@ -458,7 +458,8 @@ namespace DesktopWidgets.Limits.App
             string id = card.Config.Id;
             var service = snapshot ?? new ServiceSnapshot { Id = id, Title = card.Config.Title, Status = SvcStatus.NoData, StatusText = "опрос…" };
             body.Children.Add(ServiceHeader(service, now));
-            foreach (var bar in service.Bars) body.Children.Add(BarRow(bar, now));
+            foreach (var bar in service.Bars.Where(x => !x.ExpiresAt.HasValue || !Fmt.NotAfter(x.ExpiresAt.Value, now)))
+                body.Children.Add(BarRow(card, bar, now));
             foreach (var extra in service.Extras.Where(x => !x.ExpiresAt.HasValue || !Fmt.NotAfter(x.ExpiresAt.Value, now)))
                 body.Children.Add(ExtraRow(extra));
             if (snapshot != null && id == "codex") body.Children.Add(ActivityRow(snapshot.Activity, now));
@@ -563,10 +564,10 @@ namespace DesktopWidgets.Limits.App
             return row;
         }
 
-        Control BarRow(LimitBar bar, DateTime now)
+        Control BarRow(ProviderCard card, LimitBar bar, DateTime now)
         {
             var row = new StackPanel { Margin = new Thickness(0, state.Compact ? 7 : 10, 0, 0) };
-            var top = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+            var top = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto") };
             var chip = Label(bar.Chip ?? "—", 9.5, palette.ChipText, FontWeight.SemiBold);
             chip.HorizontalAlignment = HorizontalAlignment.Center;
             top.Children.Add(new Border
@@ -579,7 +580,7 @@ namespace DesktopWidgets.Limits.App
             Put(top, name, 1);
             var used = bar.Placeholder || !bar.Used.HasValue || !double.IsFinite(bar.Used.Value) ? (double?)null : bar.Used;
             var useColor = used >= 85 ? palette.Bad : used >= 50 ? palette.Warn : palette.Ok;
-            var pct = Label(used.HasValue ? Fmt.Percent(used.Value) : "—", 12.5,
+            var pct = Label(bar.Value ?? (used.HasValue ? Fmt.Percent(used.Value) : "—"), 12.5,
                 used >= 85 ? palette.Bad : used.HasValue ? palette.Text : palette.Muted, FontWeight.SemiBold);
             pct.Margin = new Thickness(8, 0, 0, 0);
             Put(top, pct, 2);
@@ -587,7 +588,7 @@ namespace DesktopWidgets.Limits.App
 
             var track = Track(6);
             var parts = bar.Parts?.Where(p => double.IsFinite(p.Percent) && p.Percent >= 0).ToArray();
-            bool segmented = used > 0 && parts?.Any(part => part.Percent > 0) == true;
+            bool segmented = bar.DetailsKey == null && used > 0 && parts?.Any(part => part.Percent > 0) == true;
             if (segmented)
                 AddSegments(track, parts.Select((p, i) => (p.Percent, PartColor(p.Key, i))).ToArray(), 100);
             else if (used > 0)
@@ -598,7 +599,7 @@ namespace DesktopWidgets.Limits.App
             string caption = ResetCaption(bar, now);
             if (!string.IsNullOrEmpty(caption))
             {
-                if (!state.Compact)
+                if (!state.Compact || bar.DetailsKey == "duet" || (bar.DetailsKey == "week-products" && bar.Note != null))
                 {
                     var detail = Label(caption, 10.5, palette.Muted, wrap: true);
                     detail.Margin = new Thickness(0, 4, 0, 0);
@@ -612,6 +613,36 @@ namespace DesktopWidgets.Limits.App
             {
                 if (state.Compact) tips.Add(string.Join(" · ", parts.Select(PartLabel)));
                 else row.Children.Add(PartsLegend(parts));
+            }
+            if (bar.DetailsKey is string key && parts is { Length: > 0 })
+            {
+                var details = PartsLegend(parts);
+                var disclosure = new ToggleButton
+                {
+                    IsChecked = card.ExpandedDetails.Contains(key),
+                    Padding = new Thickness(0), Margin = new Thickness(5, 0, 0, 0),
+                    MinWidth = 0, MinHeight = 0, Width = 22, Height = 20,
+                    BorderThickness = new Thickness(0), Background = Brushes.Transparent,
+                    HorizontalContentAlignment = HorizontalAlignment.Center,
+                    VerticalContentAlignment = VerticalAlignment.Center
+                };
+                void UpdateDisclosure()
+                {
+                    details.IsVisible = disclosure.IsChecked == true;
+                    disclosure.Content = details.IsVisible ? "⌃" : "⌄";
+                    AutomationProperties.SetName(disclosure,
+                        (details.IsVisible ? "Свернуть: " : "Показать разбивку: ") + bar.Label);
+                }
+                AutomationProperties.SetAutomationId(disclosure, "Limits.Details." + card.Config.Id + "." + key);
+                disclosure.IsCheckedChanged += (_, _) =>
+                {
+                    if (disclosure.IsChecked == true) card.ExpandedDetails.Add(key);
+                    else card.ExpandedDetails.Remove(key);
+                    UpdateDisclosure();
+                };
+                UpdateDisclosure();
+                Put(top, disclosure, 3);
+                row.Children.Add(details);
             }
             if (tips.Count > 0)
             {
@@ -639,6 +670,20 @@ namespace DesktopWidgets.Limits.App
         Control ExtraRow(ExtraItem extra)
         {
             IBrush accent = extra.Accent switch { "danger" => palette.Bad, "warn" => palette.Warn, "ok" => palette.Ok, "neutral" => palette.Muted, _ => palette.Info };
+            if (extra.CompactRow)
+            {
+                var line = new Grid
+                {
+                    ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+                    Margin = new Thickness(0, state.Compact ? 5 : 7, 0, 0)
+                };
+                line.Children.Add(Label(extra.Label, 11, palette.Text2, wrap: true));
+                var value = Label(extra.Value, 11, accent, FontWeight.SemiBold);
+                value.Margin = new Thickness(8, 0, 0, 0);
+                Put(line, value, 1);
+                ToolTip.SetTip(line, string.Join("\n", new[] { extra.Detail, extra.Tip }.Where(x => !string.IsNullOrEmpty(x))));
+                return line;
+            }
             var tile = new Border
             {
                 CornerRadius = new CornerRadius(8), Padding = new Thickness(10, state.Compact ? 6 : 8),
@@ -807,6 +852,7 @@ namespace DesktopWidgets.Limits.App
         sealed class ProviderCard : Border
         {
             public ServiceConfig Config;
+            public readonly HashSet<string> ExpandedDetails = new(StringComparer.Ordinal);
             public readonly StackPanel Body = new StackPanel();
             public readonly Border Grip = new Border
             {

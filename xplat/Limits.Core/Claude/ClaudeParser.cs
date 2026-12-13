@@ -29,6 +29,8 @@ namespace DesktopWidgets.Limits.Core.Claude
                 Used = window.UsedPercent,
                 ResetsAt = window.ResetsAt,
                 Tip = window.TextLine,
+                Informational = window.PoolId == null,
+                DetailsKey = !session && window.PoolId == "subscription.general" ? "week-products" : null,
                 Quota = QuotaObservation.Create("claude", window.PoolId, window.WindowId, window.DurationSeconds, window.UsedPercent, window.ResetsAt)
             };
             if (window.Model != null)
@@ -41,6 +43,13 @@ namespace DesktopWidgets.Limits.Core.Claude
         // Ответ get_usage (response.response). false — нет окон.
         public static bool FillFromUsage(ServiceSnapshot snap, object data, DateTime now)
         {
+            if (!FillSubscriptionFromUsage(snap, data, now)) return false;
+            if (ClaudeDuetCredit.TryRead(data, out var credit)) AddDuet(snap, credit, now);
+            return true;
+        }
+
+        internal static bool FillSubscriptionFromUsage(ServiceSnapshot snap, object data, DateTime now)
+        {
             var parsed = ClaudeUsage.Parse(data);
             if (parsed == null) return false;
             snap.ObservationTimeUnknown = !parsed.MeasuredAt.HasValue;
@@ -48,6 +57,36 @@ namespace DesktopWidgets.Limits.Core.Claude
             ClaudeCardDetails.Apply(snap, parsed.RateLimits, now);
             snap.Source = "claude get_usage (stream-json) — лимиты тарифа, кредиты, расход по продуктам";
             return true;
+        }
+
+        internal static void AddDuet(ServiceSnapshot snap, ClaudeDuetCredit credit, DateTime now)
+        {
+            if (credit == null || credit.EndsAt?.ToUniversalTime() <= now.ToUniversalTime()) return;
+            string note = credit.State switch
+            {
+                ClaudeDuetState.RunningLow => "кредит заканчивается",
+                ClaudeDuetState.DailyCapReached => "дневной лимит исчерпан",
+                ClaudeDuetState.UsedUp => "кредит исчерпан",
+                _ => null
+            };
+            snap.Bars.Add(new LimitBar
+            {
+                Chip = "Duet", Label = "Промо-кредит", DetailsKey = "duet", Informational = true,
+                Value = CreditStats.Money(credit.Used) + " / " + CreditStats.Money(credit.Limit),
+                Used = credit.Utilization, ResetsAt = credit.ResetsAt, ExpiresAt = credit.EndsAt, Note = note,
+                Tip = "Claude Duet · остаток " + CreditStats.Money(credit.Remaining),
+                Parts = credit.Parts.Select(p => new ExtraPart
+                {
+                    Key = p.Category.ToString(), Percent = p.Percent,
+                    Name = p.Category switch
+                    {
+                        ClaudeDuetCategory.Messages => "Сообщения",
+                        ClaudeDuetCategory.MorningBrief => "Утренняя сводка",
+                        ClaudeDuetCategory.CheckIns => "Check-ins",
+                        _ => ""
+                    }
+                }).ToList()
+            });
         }
 
         public static List<LimitBar> ParseUsageText(string text, DateTime now) =>

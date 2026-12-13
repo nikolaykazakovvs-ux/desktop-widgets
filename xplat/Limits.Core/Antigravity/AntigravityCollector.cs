@@ -94,7 +94,11 @@ namespace DesktopWidgets.Limits.Core.Antigravity
             }
 
             DateTime? measured = parsed.ConfirmedRefresh && parsed.Windows.Any(w => w.Quota.UsedPercent.HasValue) ? completedAt : null;
-            snapshot.Bars.AddRange(parsed.Windows.Select(window => ToBar(window, measured, completedAt)));
+            var exhaustedWeeklyPools = parsed.Windows.Where(window => window.Quota.WindowId == "seven_day"
+                && window.Quota.PoolId != null && window.Quota.UsedPercent >= 100)
+                .Select(window => window.Quota.PoolId).ToHashSet(StringComparer.Ordinal);
+            snapshot.Bars.AddRange(parsed.Windows.Select(window => ToBar(window, measured, completedAt,
+                window.Disabled && window.Quota.WindowId == "five_hour" && exhaustedWeeklyPools.Contains(window.Quota.PoolId))));
             snapshot.DataTime = measured;
             snapshot.ObservationTimeUnknown = !measured.HasValue;
             if (snapshot.Bars.Count == 0)
@@ -160,7 +164,7 @@ namespace DesktopWidgets.Limits.Core.Antigravity
             });
         }
 
-        static LimitBar ToBar(AntigravityWindow window, DateTime? measured, DateTime completedAt)
+        static LimitBar ToBar(AntigravityWindow window, DateTime? measured, DateTime completedAt, bool informational)
         {
             var source = window.Quota;
             string group = source.PoolId switch
@@ -183,6 +187,7 @@ namespace DesktopWidgets.Limits.Core.Antigravity
             return new LimitBar
             {
                 Chip = chip, Label = label, Used = source.UsedPercent, ResetsAt = idle ? null : source.ResetsAt, Quota = quota,
+                Informational = informational,
                 Note = window.Disabled ? "отключено" : idle ? "окно не начато" : source.UsedPercent.HasValue && !source.ResetsAt.HasValue ? "время сброса неизвестно" : null,
                 Tip = window.Description
             };

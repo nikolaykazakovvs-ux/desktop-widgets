@@ -222,6 +222,23 @@ namespace LimitsWidget
             Check(!Json.Serialize(proj, false).Contains("Fable"), "raw scoped label not exported");
         }
 
+        static void ClaudeWeeklyProductBreakdown()
+        {
+            string fx = NewDir("claude-week-products-fx");
+            File.WriteAllText(Path.Combine(fx, "claude-get-usage.json"),
+                "{\"rate_limits\":{\"seven_day\":{\"utilization\":30,\"resets_at\":\"2030-01-01T00:00:00Z\"},"
+                + "\"seven_day_breakdown\":{\"rows\":[{\"key\":\"claude_code\",\"percent\":80},"
+                + "{\"key\":\"chat\",\"percent\":20},{\"key\":\"canary-private\",\"display_name\":\"Private\",\"percent\":10}]}}}");
+            var snapshot = new ClaudeProvider().Collect(Ctx(new Config(), "claude", fx));
+            var week = snapshot.Bars.Single(b => b.Quota != null && b.Quota.PoolId == "subscription.general"
+                && b.Quota.WindowId == "seven_day");
+            Check(week.Used == 30 && week.Parts == null, "weekly bar uses overall utilization for its fill");
+            var breakdown = snapshot.Extras.SingleOrDefault(e => e.Label == "Неделя по продуктам");
+            Check(breakdown != null && breakdown.Parts != null && breakdown.Parts.Select(p => p.Key).SequenceEqual(new[] { "claude_code", "chat" })
+                && breakdown.Parts.Select(p => p.Percent).SequenceEqual(new[] { 80.0, 20.0 }), "weekly extra shows only allowlisted product shares");
+            Check(breakdown != null && breakdown.ExpiresAt == week.ResetsAt, "weekly extra expires at the weekly reset");
+        }
+
         static void KimiRatios()
         {
             string fx = NewDir("kimi-fx");
@@ -1670,6 +1687,7 @@ namespace LimitsWidget
                 Section("latestAttempt separate from lastGood; unknown state fields", LatestAttemptAndState);
                 Section("per-provider early results, enrichment race, generations", EarlyResultsAndRace);
                 Section("Claude scoped/missing utilization", ClaudeScoped);
+                Section("Claude weekly product breakdown", ClaudeWeeklyProductBreakdown);
                 Section("Kimi ratio validation", KimiRatios);
                 Section("Kimi empty/revoked token", KimiEmptyToken);
                 Section("Kimi candidate fallback", KimiCandidates);
