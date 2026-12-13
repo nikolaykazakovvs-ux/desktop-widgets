@@ -302,6 +302,28 @@ namespace DesktopWidgets.Limits.Tests
     public class NetworkRecoveryTests
     {
         [Fact]
+        public async Task OfflineRetryWaitsAndReconnectRunsThePendingCallback()
+        {
+            var checkedOffline = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int offline = 1;
+            using var recovery = new NetworkRecovery(() => fired.TrySetResult(),
+                TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(70), () =>
+                {
+                    bool result = Volatile.Read(ref offline) != 0;
+                    if (result) checkedOffline.TrySetResult();
+                    return result;
+                });
+            var token = TestContext.Current.CancellationToken;
+            recovery.SetFailures(true);
+            await checkedOffline.Task.WaitAsync(TimeSpan.FromSeconds(3), token);
+            Assert.False(fired.Task.IsCompleted);
+            Volatile.Write(ref offline, 0);
+            recovery.NetworkMayBeBack();
+            await fired.Task.WaitAsync(TimeSpan.FromSeconds(3), token);
+        }
+
+        [Fact]
         public async Task ReconnectEventsCoalesceAndStopWhenTheFailureClears()
         {
             var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -345,6 +367,11 @@ namespace DesktopWidgets.Limits.Tests
             now = now.AddMinutes(30); w.Tick();
             Assert.NotNull(slept);
             Assert.Equal(1, w.WakeCount);
+            Assert.True(w.WokeWithin(TimeSpan.FromSeconds(45)));
+            now = now.AddSeconds(44);
+            Assert.True(w.WokeWithin(TimeSpan.FromSeconds(45)));
+            now = now.AddSeconds(1);
+            Assert.False(w.WokeWithin(TimeSpan.FromSeconds(45)));
         }
     }
 

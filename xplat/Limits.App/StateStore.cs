@@ -7,7 +7,8 @@ using DesktopWidgets.Limits.Menu;
 
 namespace DesktopWidgets.Limits.App
 {
-    public sealed record ProviderPreferences(bool Enabled, bool Visible, string Plan, string Url, string ProfileUrl, string Command = null);
+    public sealed record ProviderPreferences(bool Enabled, bool Visible, string Plan, string Url, string ProfileUrl,
+        string Command = null, bool? AllowDesktopSession = null);
 
     public sealed class StateStore
     {
@@ -116,7 +117,8 @@ namespace DesktopWidgets.Limits.App
             return new ProviderPreferences(
                 Json.Bool(Json.Get(provider, "enabled")) ?? defaultEnabled, Json.Bool(Json.Get(provider, "visible")) ?? true,
                 Json.Get(provider, "plan") as string, UserLink(Json.Get(provider, "url") as string),
-                UserLink(Json.Get(provider, "profileUrl") as string));
+                UserLink(Json.Get(provider, "profileUrl") as string), Json.Get(provider, "command") as string,
+                id == "claude" ? Json.Bool(Json.Get(provider, "allowDesktopSession")) : null);
         }
 
         public bool IsProviderVisible(string id) => Preferences(id).Visible;
@@ -153,13 +155,13 @@ namespace DesktopWidgets.Limits.App
         {
             var setting = Preferences(service.Id, fixture);
             var raw = Json.Get(values, "services." + service.Id);
-            service.Command ??= Json.Get(raw, "command") as string;
+            service.Command ??= setting.Command;
             if (Json.Get(raw, "title") is string title && !string.IsNullOrWhiteSpace(title)) service.Title = title;
             if (Json.Num(Json.Get(raw, "timeoutSeconds")) is double timeout) service.TimeoutSeconds = (int)Math.Clamp(timeout, 5, 3600);
             if (Json.Num(Json.Get(raw, "maxProcesses")) is double maximum) service.MaxProcesses = (int)Math.Clamp(maximum, 0, 65535);
             service.StartServer = Json.Bool(Json.Get(raw, "startServer")) ?? service.StartServer;
             if (service.Id == "claude")
-                service.AllowDesktopSession = Json.Bool(Json.Get(raw, "allowDesktopSession")) == true;
+                service.AllowDesktopSession = setting.AllowDesktopSession == true;
             service.Enabled = setting.Enabled;
             service.Plan = setting.Plan;
             service.Url = setting.Url ?? service.Url;
@@ -191,6 +193,8 @@ namespace DesktopWidgets.Limits.App
                 SetText(provider, "url", UserLink(setting.Url));
                 SetText(provider, "profileUrl", UserLink(setting.ProfileUrl));
                 if (setting.Command != null) SetText(provider, "command", setting.Command);
+                if (id == "claude" && setting.AllowDesktopSession.HasValue)
+                    provider["allowDesktopSession"] = setting.AllowDesktopSession.Value;
                 if (!setting.Enabled) provider.Remove("connectedBy");
                 services[id] = provider;
             }

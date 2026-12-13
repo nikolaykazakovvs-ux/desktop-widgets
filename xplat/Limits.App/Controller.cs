@@ -29,7 +29,7 @@ namespace DesktopWidgets.Limits.App
             public readonly Func<ServiceConfig, long, Action<ServiceSnapshot>, ServiceSnapshot, ServiceSnapshot> CollectWithQuota = collectWithQuota;
             public ServiceSnapshot LastIdentifiedCodex;
             public long EnableVersion;
-            public bool Polling, NetworkFailed, RetryAfterPoll;
+            public bool Polling, NetworkFailed, RetryAfterPoll, HadSuccessfulObservation;
         }
 
         readonly Provider[] providers;
@@ -39,6 +39,7 @@ namespace DesktopWidgets.Limits.App
         readonly NetworkRecovery recovery;
         readonly Timer refresh;
         readonly int defaultRefreshSeconds;
+        readonly Func<bool> isOffline;
         readonly object gate = new object();
         readonly Dictionary<string, ServiceSnapshot> observations = new Dictionary<string, ServiceSnapshot>();
         long generation;
@@ -67,8 +68,12 @@ namespace DesktopWidgets.Limits.App
         public event Action<TimeSpan> WokeUp;
 
         public Controller(Options o, AppPaths paths, StateStore state, IProcessRunner runner = null)
+            : this(o, paths, state, runner, NetworkRecovery.IsOffline, wake: null) { }
+
+        internal Controller(Options o, AppPaths paths, StateStore state, IProcessRunner runner, Func<bool> isOffline, WakeDetector wake)
         {
             Paths = paths;
+            this.isOffline = isOffline;
             Log = new FileLog(Paths.ConfigDirectory);
             fixture = o.FixtureUsage != null;
             if (!fixture) cache = new LastGoodQuotaCache(Paths.ConfigDirectory, Log);
@@ -101,10 +106,10 @@ namespace DesktopWidgets.Limits.App
             DefaultServices = Array.AsReadOnly(providers.Select(p => p.Defaults).ToArray());
             defaultRefreshSeconds = o.RefreshSeconds;
             Publisher = new QuotasPublisher(TelemetrySinks.ForApp(Paths.TelemetryDirectory, fixture, Log), fixture, o.RefreshSeconds);
-            refresh = new Timer(_ => _ = RefreshAsync());
+            refresh = new Timer(_ => _ = PollScheduledAsync());
             if (!fixture) recovery = new NetworkRecovery(() => _ = RetryNetworkAsync(), Log.Write);
             ApplySettings(state);
-            Wake = new WakeDetector(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(20));
+            Wake = wake ?? new WakeDetector(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(20));
             Wake.Woke += slept =>
             {
                 Log.Write("пробуждение после ~" + (int)slept.TotalSeconds + " с — повторный опрос");
@@ -118,15 +123,17 @@ namespace DesktopWidgets.Limits.App
             lock (gate)
             {
                 if (disposed) return false;
-                bool enabledChanged = false, startNewProvider = false;
+                bool enabledChanged = false, refreshNeeded = false;
                 foreach (var provider in providers)
                 {
                     var config = provider.Defaults.Clone();
                     state.ApplyServiceSettings(config, fixture);
                     bool serverChanged = config.Id == "kimi" && (config.StartServer != provider.Config.StartServer ||
                         config.Command != provider.Config.Command);
+                    bool desktopSessionChanged = config.Id == "claude" && config.Enabled && provider.Config.Enabled &&
+                        config.AllowDesktopSession != provider.Config.AllowDesktopSession;
                     if (config.Id == "kimi" && (!config.Enabled || serverChanged)) kimi?.RetireServer();
-                    if (serverChanged || config.Enabled != provider.Config.Enabled) provider.EnableVersion++;
+                    if (serverChanged || desktopSessionChanged || config.Enabled != provider.Config.Enabled) provider.EnableVersion++;
                     if (config.Enabled != provider.Config.Enabled)
                     {
                         if (!config.Enabled)
@@ -134,10 +141,11 @@ namespace DesktopWidgets.Limits.App
                             provider.LastIdentifiedCodex = null;
                             cache?.Forget(config.Id);
                             provider.NetworkFailed = provider.RetryAfterPoll = false;
+                            provider.HadSuccessfulObservation = false;
                         }
                         enabledChanged = true;
                     }
-                    startNewProvider |= config.Enabled && !provider.Config.Enabled;
+                    refreshNeeded |= desktopSessionChanged || (config.Enabled && !provider.Config.Enabled);
                     provider.Config = config;
                     if (!config.Enabled) observations.Remove(config.Id);
                     else if (observations.TryGetValue(config.Id, out var existing))
@@ -158,7 +166,7 @@ namespace DesktopWidgets.Limits.App
                     refresh.Change(interval, interval);
                 }
                 refreshSeconds = seconds;
-                return startNewProvider;
+                return refreshNeeded;
             }
         }
 
@@ -176,11 +184,33 @@ namespace DesktopWidgets.Limits.App
         void UpdateNetworkFailures() => recovery?.SetFailures(providers.Any(p => p.Config.Enabled && p.NetworkFailed));
 
         public Task RefreshAsync() => RefreshAsync(networkOnly: false);
-        Task RetryNetworkAsync() => RefreshAsync(networkOnly: true);
+        internal Task RetryNetworkAsync() => RefreshAsync(networkOnly: true);
+
+        internal Task PollScheduledAsync()
+        {
+            if (disposed) return Task.CompletedTask;
+            Wake.Tick();
+            // WakeDetector records the timestamp before notifying either timer thread.
+            // The wake callback owns the immediate refresh, even if the timer noticed sleep first.
+            return Wake.WokeWithin(TimeSpan.FromSeconds(5)) ? Task.CompletedTask : RefreshAsync();
+        }
+
+        bool DeferOfflineRefresh()
+        {
+            if (fixture || !isOffline()) return false;
+            lock (gate)
+            {
+                if (disposed) return true;
+                foreach (var provider in providers)
+                    if (provider.Config.Enabled) provider.NetworkFailed = true;
+                UpdateNetworkFailures();
+            }
+            return true;
+        }
 
         async Task RefreshAsync(bool networkOnly)
         {
-            if (disposed) return;
+            if (disposed || DeferOfflineRefresh()) return;
             if (Interlocked.Increment(ref refreshCalls) == 1) NotifyRefreshState();
             try
             {
@@ -222,8 +252,8 @@ namespace DesktopWidgets.Limits.App
                     provider.RetryAfterPoll = false;
                 }
             }
-            // Re-enabling while the old CLI was running owes one fresh observation.
-            if (retry) await RefreshProviderAsync(provider);
+            // A poll invalidated by a settings change owes one fresh observation.
+            if (retry && !DeferOfflineRefresh()) await RefreshProviderAsync(provider);
         }
 
         async Task CollectProviderAsync(Provider provider, long version, ServiceConfig config, ServiceSnapshot previous)
@@ -264,10 +294,19 @@ namespace DesktopWidgets.Limits.App
                     snapshot.AutoPlanSource = previous.AutoPlanSource;
                     PlanResolver.Apply(snapshot, provider.Config);
                 }
+                if (!fixture)
+                {
+                    bool hasData = HasData(snapshot);
+                    if (hasData) provider.HadSuccessfulObservation = true;
+                    if (completed || hasData)
+                    {
+                        provider.NetworkFailed = !hasData && IsNetworkRetryCandidate(snapshot) &&
+                            (snapshot.NetworkFailure || isOffline() || Wake.WokeWithin(TimeSpan.FromSeconds(45)) || provider.HadSuccessfulObservation);
+                        UpdateNetworkFailures();
+                    }
+                }
                 if (completed)
                 {
-                    provider.NetworkFailed = snapshot.Status == SvcStatus.Error && (snapshot.NetworkFailure || NetworkRecovery.IsOffline());
-                    UpdateNetworkFailures();
                     cache?.Apply(snapshot);
                     if (snapshot.Id == "codex")
                     {
@@ -355,11 +394,18 @@ namespace DesktopWidgets.Limits.App
             if (s == null) return new CliConnection(id, CliConnectionState.Failed, executable, "CLI не ответил.", null);
             if (s.ActionId == id + "-login") return new CliConnection(id, CliConnectionState.NeedsLogin, executable, s.Message, null);
             if (s.Status == SvcStatus.NoData && s.StatusText == "нет CLI") return new CliConnection(id, CliConnectionState.NotFound, null, null, null);
-            bool data = s.Bars.Any(b => !b.Placeholder) || s.Extras.Count > 0;
-            if (s.Status is SvcStatus.Ok or SvcStatus.Stale or SvcStatus.Fixture || data)
+            if (s.Status is SvcStatus.Ok or SvcStatus.Stale or SvcStatus.Fixture || HasData(s))
                 return new CliConnection(id, CliConnectionState.Connected, executable, null, s.AutoPlan);
             return new CliConnection(id, CliConnectionState.Failed, executable, s.Message ?? s.StatusText, null);
         }
+
+        static bool HasData(ServiceSnapshot snapshot) => snapshot.Bars.Any(b => !b.Placeholder) || snapshot.Extras.Count > 0;
+
+        internal static bool IsNetworkRetryCandidate(ServiceSnapshot snapshot) =>
+            snapshot.ActionId?.EndsWith("-login", StringComparison.Ordinal) != true && snapshot.StatusText != "нет CLI" &&
+            (snapshot.Status == SvcStatus.Error || (snapshot.Status == SvcStatus.NoData && !HasData(snapshot) &&
+                snapshot.StatusText is not ("нужен вход" or "нет входа в CLI" or "версия CLI не подходит" or
+                    "подписка недоступна" or "сервер отключён")));
 
         // Первый запуск и «Найти CLI снова»: CLI, у которых пользователь ещё не выбирал «подключить/отключить»,
         // проверяются; авторизованные подключаются сами. Явный выбор пользователя не меняется.

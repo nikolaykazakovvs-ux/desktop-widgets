@@ -337,7 +337,8 @@ namespace DesktopWidgets.Limits.App
             var registration = LoginRegistration();
             var list = new StackPanel { Width = 330 };
             foreach (var entry in MenuEntries(false)) list.Children.Add(CardMenuControl(entry, registration));
-            var menuWindow = new Window { WindowDecorations = WindowDecorations.None, SizeToContent = SizeToContent.WidthAndHeight, ShowInTaskbar = false,
+            var menuWindow = new Window { WindowDecorations = WindowDecorations.None, SizeToContent = SizeToContent.WidthAndHeight,
+                ShowInTaskbar = false, ShowActivated = Program.Options.SelfTestDir == null,
                 Content = new Border { Child = list, Padding = new Thickness(4), Background = Brushes.White, BorderBrush = Brushes.LightGray, BorderThickness = new Thickness(1) } };
             menuWindow.Show();
             await Task.Delay(800);

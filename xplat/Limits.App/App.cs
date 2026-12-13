@@ -200,12 +200,17 @@ namespace DesktopWidgets.Limits.App
         void OpenSettings(bool subscriptions)
         {
             DismissPreview(true);
-            if (settings != null) { settings.SelectTab(subscriptions); settings.Activate(); return; }
+            if (settings != null)
+            {
+                settings.SelectTab(subscriptions);
+                if (settings.ShowActivated) settings.Activate();
+                return;
+            }
             settings = new SettingsWindow(State, Controller.DefaultServices, Controller.Last, ApplySettings,
                 subscriptions, Program.Options.RefreshSeconds, () => Controller.Publisher.Sink.LastError,
-                Program.Options.FixtureUsage == null ? Controller : null, LoginAsync);
+                Program.Options.FixtureUsage == null ? Controller : null, id => LoginAsync(id, settings?.CommandOverride(id)));
             settings.Closed += (_, __) => settings = null;
-            if (Card.IsVisible) _ = settings.ShowDialog(Card);
+            if (settings.ShowActivated && Card.IsVisible) _ = settings.ShowDialog(Card);
             else settings.Show();
         }
 

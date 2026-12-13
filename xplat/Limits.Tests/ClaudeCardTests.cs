@@ -16,6 +16,7 @@ using Xunit;
 
 namespace DesktopWidgets.Limits.Tests;
 
+[Collection("Avalonia UI")]
 public class ClaudeCardTests
 {
     [Fact]

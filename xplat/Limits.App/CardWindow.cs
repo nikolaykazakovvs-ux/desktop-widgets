@@ -922,7 +922,7 @@ namespace DesktopWidgets.Limits.App
             }
         }
 
-        sealed class Palette
+        internal sealed class Palette
         {
             public readonly Color Surface;
             public readonly IBrush Text, Text2, Muted, Track, Chip, ChipText, Border, Ok, Warn, Bad, Info;
