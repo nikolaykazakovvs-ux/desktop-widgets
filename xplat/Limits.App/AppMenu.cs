@@ -10,6 +10,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Styling;
 using DesktopWidgets.Limits.Menu;
 using DesktopWidgets.Limits.Platform;
 
@@ -30,14 +31,13 @@ namespace DesktopWidgets.Limits.App
                 null => null
             } : loginItem?.Status;
 
-        // Ссылки «<сервис> — страница лимитов» для подключённых и показываемых сервисов, как в меню 1.1.
-        IEnumerable<KeyValuePair<string, string>> QuotaPages() =>
-            VisibleServices().Select(service => new KeyValuePair<string, string>((service.Title ?? service.Id) + " — страница лимитов",
-                StateStore.UserLink(Controller.Last(service.Id)?.Url ?? service.Url)))
-            .Where(page => page.Value != null);
-
+        // Страницы лимитов открываются из окна «Подключения и подписки», поэтому в меню их нет (pages: null).
         WidgetMenuEntry[] MenuEntries(bool tray, bool shown = false) => WidgetMenu.Build(tray, shown, loginItem != null || windowsLoginItem != null,
-            OperatingSystem.IsWindows() || OperatingSystem.IsMacOS(), connections: true, pages: QuotaPages());
+            OperatingSystem.IsWindows() || OperatingSystem.IsMacOS(), connections: true, pages: null,
+            updateAvailable: available != null, hasCustomOrder: State.CardOrder.Count > 0, hasUpdateError: UpdateAlertText() != null);
+
+        // Подпись внизу меню: только номер версии, без служебных строк update.log (PID, «Установлена …»).
+        internal static string AppVersionLabel() => $"Версия {AppUpdater.Version}";
 
         static string MenuKey(WidgetMenuEntry entry, bool? increase = null) =>
             entry.Command + "|" + entry.Argument + (increase.HasValue ? (increase.Value ? "|+" : "|-") : "");
@@ -45,7 +45,9 @@ namespace DesktopWidgets.Limits.App
         void OpenCardMenu(Control anchor, bool header, bool preview = false)
         {
             ReadUpdateStatus();
+            // Тему (светлую или тёмную) меню берёт у приложения, как и сама карточка: ApplyAppearance задаёт её на уровне Application.
             var menu = new ContextMenu { Placement = header ? PlacementMode.BottomEdgeAlignedRight : PlacementMode.Pointer };
+            menu.Classes.Add("card-menu");
             if (preview)
             {
                 previewMenuOpen = true;
@@ -58,10 +60,12 @@ namespace DesktopWidgets.Limits.App
 
         Control CardMenuControl(WidgetMenuEntry entry, MacLoginItem.Registration? registration)
         {
-            if (entry.Command == WidgetCommand.Separator) return new Separator();
+            if (entry.Command == WidgetCommand.Separator) return new Separator { Classes = { "card-sep" } };
             if (entry.Stepper) return StepperItem(entry, registration);
             var (label, check, enabled) = MenuState(entry, registration);
             var item = new MenuItem { Header = label, IsEnabled = enabled };
+            // «Версия X.Y.Z» — подпись внизу меню, а не команда: ни подсветки, ни щелчка.
+            item.Classes.Add(entry.Command == WidgetCommand.AppVersion ? "card-version" : "card-item");
             if (check.HasValue)
             {
                 item.ToggleType = MenuItemToggleType.CheckBox;
@@ -75,11 +79,12 @@ namespace DesktopWidgets.Limits.App
         // «Непрозрачность фона   [−] 95 % [+]»: шаг 5 %, меню остаётся открытым (как в 1.1).
         MenuItem StepperItem(WidgetMenuEntry entry, MacLoginItem.Registration? registration)
         {
-            var value = new TextBlock { Width = 48, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var value = new TextBlock { Width = 44, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             Button Step(WidgetMenuEntry child, string glyph)
             {
-                var button = new Button { Content = glyph, Width = 26, Height = 24, Padding = new Thickness(0),
-                    HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center };
+                var button = new Button { Content = glyph, HorizontalContentAlignment = HorizontalAlignment.Center,
+                    VerticalContentAlignment = VerticalAlignment.Center };
+                button.Classes.Add("card-step");
                 Avalonia.Automation.AutomationProperties.SetName(button, entry.Label + " — " + child.Label.ToLowerInvariant());
                 return button;
             }
@@ -94,13 +99,16 @@ namespace DesktopWidgets.Limits.App
             less.Click += (_, e) => { e.Handled = true; Execute(entry.Children[0].Command); Sync(); };
             more.Click += (_, e) => { e.Handled = true; Execute(entry.Children[1].Command); Sync(); };
             Sync();
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto"), MinWidth = 250, ColumnSpacing = 2 };
-            var label = new TextBlock { Text = entry.Label, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto"), ColumnSpacing = 2 };
+            // Подпись выровнена по тексту обычных пунктов: 16 px под галочку и 6 px отступа.
+            var label = new TextBlock { Text = entry.Label, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(22, 0, 12, 0) };
             row.Children.Add(label);
             Grid.SetColumn(less, 1); row.Children.Add(less);
             Grid.SetColumn(value, 2); row.Children.Add(value);
             Grid.SetColumn(more, 3); row.Children.Add(more);
-            return new MenuItem { Header = row, StaysOpenOnClick = true };
+            var item = new MenuItem { Header = row, StaysOpenOnClick = true };
+            item.Classes.Add("card-stepper");
+            return item;
         }
 
         string StepperValue(WidgetCommand command) =>
@@ -227,7 +235,8 @@ namespace DesktopWidgets.Limits.App
             {
                 WidgetCommand.Updates when available != null => $"Обновления · доступна {available.Version}",
                 WidgetCommand.InstallUpdate when available != null => $"Установить {available.Version}",
-                WidgetCommand.UpdateStatus => updater?.RecoveryFailure ?? updateStatus ?? $"Установлена {AppUpdater.Version}",
+                WidgetCommand.UpdateStatus => UpdateAlertText() ?? entry.Label,
+                WidgetCommand.AppVersion => AppVersionLabel(),
                 WidgetCommand.Theme => "Тема: " + WidgetMenu.ThemeName(State.Theme),
                 WidgetCommand.LaunchAtLogin when registration == MacLoginItem.Registration.RequiresApproval =>
                     entry.Label + " · разрешить в macOS…",
@@ -247,7 +256,7 @@ namespace DesktopWidgets.Limits.App
             {
                 WidgetCommand.InstallUpdate => available != null && !updating,
                 WidgetCommand.CheckUpdate or WidgetCommand.ArchiveUpdate => !updating,
-                WidgetCommand.UpdateStatus => false,
+                WidgetCommand.UpdateStatus or WidgetCommand.AppVersion => false,
                 WidgetCommand.Refresh => !Controller.IsRefreshing,
                 WidgetCommand.ResetOrder => State.CardOrder.Count > 0,
                 WidgetCommand.OpacityLess => State.BackgroundOpacity > StateStore.MinBackgroundOpacity + 1e-9,
@@ -332,14 +341,17 @@ namespace DesktopWidgets.Limits.App
                 var pixels = new PixelSize((int)Math.Ceiling(size.Width * 2), (int)Math.Ceiling(size.Height * 2));
                 using var bitmap = new Avalonia.Media.Imaging.RenderTargetBitmap(pixels, new Vector(192, 192));
                 bitmap.Render(target);
-                bitmap.Save(path);
+                bitmap.Save(path, Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
             }
             var registration = LoginRegistration();
-            var list = new StackPanel { Width = 330 };
+            var list = new StackPanel();
             foreach (var entry in MenuEntries(false)) list.Children.Add(CardMenuControl(entry, registration));
+            // Те же цвета и размеры, что у меню карточки (ContextMenu.card-menu), но в обычном окне для снимка.
+            var palette = new CardWindow.Palette(ActualThemeVariant == ThemeVariant.Dark);
             var menuWindow = new Window { WindowDecorations = WindowDecorations.None, SizeToContent = SizeToContent.WidthAndHeight,
-                ShowInTaskbar = false, ShowActivated = Program.Options.SelfTestDir == null,
-                Content = new Border { Child = list, Padding = new Thickness(4), Background = Brushes.White, BorderBrush = Brushes.LightGray, BorderThickness = new Thickness(1) } };
+                ShowInTaskbar = false, ShowActivated = Program.Options.SelfTestDir == null, RequestedThemeVariant = ActualThemeVariant,
+                Content = new Border { Child = list, Padding = new Thickness(4), MinWidth = 212, MaxWidth = 256, CornerRadius = new CornerRadius(12),
+                    Background = new SolidColorBrush(palette.Surface), BorderBrush = palette.Border, BorderThickness = new Thickness(1) } };
             menuWindow.Show();
             await Task.Delay(800);
             Save(menuWindow, menuWindow.Bounds.Size, Path.Combine(directory, "menu.png"));

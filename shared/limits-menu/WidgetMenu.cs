@@ -8,7 +8,7 @@ namespace DesktopWidgets.Limits.Menu
         Subscriptions, Settings, OpenPage,
         Opacity, OpacityLess, OpacityMore, Scale, ScaleLess, ScaleMore,
         LaunchAtLogin, Updates, CheckUpdate, InstallUpdate, ArchiveUpdate, CheckAutomatically, InstallAutomatically, UpdateStatus,
-        OpenConfig, OpenFolder, Quit
+        OpenConfig, OpenFolder, Quit, AppVersion
     }
 
     public sealed class WidgetMenuEntry
@@ -35,9 +35,14 @@ namespace DesktopWidgets.Limits.Menu
     // единственное подменю — «Обновления». Его рисуют и WPF-виджет, и Avalonia-виджет (карточка и трей).
     public static class WidgetMenu
     {
+        // updateAvailable / hasCustomOrder / hasUpdateError управляют только компактным меню (connections == true);
+        // классический режим (connections == false) их не читает и остаётся прежним.
         public static WidgetMenuEntry[] Build(bool fromTray, bool cardVisible, bool supportsLaunchAtLogin, bool supportsUpdates = false,
-            bool connections = false, IEnumerable<KeyValuePair<string, string>> pages = null)
+            bool connections = false, IEnumerable<KeyValuePair<string, string>> pages = null,
+            bool updateAvailable = false, bool hasCustomOrder = true, bool hasUpdateError = false)
         {
+            if (connections)
+                return BuildCompact(fromTray, cardVisible, supportsLaunchAtLogin, supportsUpdates, updateAvailable, hasCustomOrder, hasUpdateError);
             var rows = new List<WidgetMenuEntry>();
             if (fromTray)
             {
@@ -87,6 +92,64 @@ namespace DesktopWidgets.Limits.Menu
             rows.Add(Item(WidgetCommand.OpenFolder, "Открыть папку виджета"));
             rows.Add(Separator());
             rows.Add(Item(WidgetCommand.Quit, "Выход"));
+            return rows.ToArray();
+        }
+
+        // Компактное меню Avalonia-виджета. Меню карточки не повторяет кнопки шапки (обновить, поверх окон, тема),
+        // а трей оставляет их: у значка в трее шапки нет.
+        static WidgetMenuEntry[] BuildCompact(bool fromTray, bool cardVisible, bool supportsLaunchAtLogin, bool supportsUpdates,
+            bool updateAvailable, bool hasCustomOrder, bool hasUpdateError)
+        {
+            var rows = new List<WidgetMenuEntry>();
+            if (fromTray)
+            {
+                rows.Add(Item(WidgetCommand.ShowHide, cardVisible ? "Скрыть виджет" : "Показать виджет"));
+                rows.Add(Separator());
+                rows.Add(Item(WidgetCommand.Refresh, "Обновить сейчас"));
+                rows.Add(Item(WidgetCommand.Subscriptions, "Подключения и подписки…"));
+                rows.Add(Separator());
+                rows.Add(Item(WidgetCommand.AlwaysOnTop, "Всегда поверх окон"));
+            }
+            else
+            {
+                rows.Add(Item(WidgetCommand.Subscriptions, "Подключения и подписки…"));
+                rows.Add(Separator());
+            }
+            rows.Add(Item(WidgetCommand.LockPosition, "Зафиксировать положение"));
+            rows.Add(Item(WidgetCommand.Compact, "Компактный вид"));
+            if (hasCustomOrder)
+                rows.Add(Item(WidgetCommand.ResetOrder, "Сбросить порядок карточек"));
+            if (fromTray)
+                rows.Add(Item(WidgetCommand.Theme, "Тема"));
+
+            rows.Add(Separator());
+            rows.Add(Stepper(WidgetCommand.Opacity, "Прозрачность", WidgetCommand.OpacityLess, WidgetCommand.OpacityMore));
+            rows.Add(Stepper(WidgetCommand.Scale, "Размер", WidgetCommand.ScaleLess, WidgetCommand.ScaleMore));
+            rows.Add(Separator());
+            if (supportsLaunchAtLogin)
+                rows.Add(Item(WidgetCommand.LaunchAtLogin, "Запускать при входе"));
+            if (supportsUpdates)
+            {
+                var updates = new List<WidgetMenuEntry>();
+                if (updateAvailable)
+                    updates.Add(Item(WidgetCommand.InstallUpdate, "Установить обновление"));
+                updates.Add(Item(WidgetCommand.CheckUpdate, "Проверить сейчас"));
+                updates.Add(Item(WidgetCommand.ArchiveUpdate, "Установить из архива…"));
+                updates.Add(Separator());
+                updates.Add(Item(WidgetCommand.CheckAutomatically, "Проверять автоматически"));
+                updates.Add(Item(WidgetCommand.InstallAutomatically, "Устанавливать автоматически"));
+                if (hasUpdateError)
+                {
+                    updates.Add(Separator());
+                    updates.Add(Item(WidgetCommand.UpdateStatus, "Состояние обновления"));
+                }
+                rows.Add(Item(WidgetCommand.Updates, "Обновления", updates.ToArray()));
+            }
+            rows.Add(Item(WidgetCommand.OpenConfig, "Файл настроек"));
+            rows.Add(Item(WidgetCommand.OpenFolder, "Папка виджета"));
+            rows.Add(Separator());
+            rows.Add(Item(WidgetCommand.Quit, "Выход"));
+            rows.Add(Item(WidgetCommand.AppVersion, "Версия приложения"));
             return rows.ToArray();
         }
 
