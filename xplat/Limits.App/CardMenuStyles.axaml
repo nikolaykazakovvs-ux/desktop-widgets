@@ -1,0 +1,272 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!--
+    Меню карточки (кнопка «...» и правая кнопка мыши) в цветах CardWindow.Palette.
+    Подключается после FluentTheme и заменяет его синие акценты, пустой отступ под галочку и высокие строки.
+    Классы: ContextMenu.card-menu, MenuItem.card-item / card-stepper / card-version, Button.card-step, Separator.card-sep.
+  -->
+  <Styles.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="CardMenuSurface">#FBFBFC</SolidColorBrush>
+          <SolidColorBrush x:Key="CardMenuBorder">#22000000</SolidColorBrush>
+          <SolidColorBrush x:Key="CardMenuText">#16181D</SolidColorBrush>
+          <SolidColorBrush x:Key="CardMenuMuted">#6B717B</SolidColorBrush>
+          <SolidColorBrush x:Key="CardMenuHover">#10000000</SolidColorBrush>
+          <SolidColorBrush x:Key="CardMenuPressed">#1C000000</SolidColorBrush>
+          <SolidColorBrush x:Key="CardMenuSeparator">#16000000</SolidColorBrush>
+          <LinearGradientBrush x:Key="CardStepBackground" StartPoint="0%,0%" EndPoint="0%,100%">
+            <GradientStop Color="#FFFFFF" Offset="0"/>
+            <GradientStop Color="#ECEEF1" Offset="1"/>
+          </LinearGradientBrush>
+          <SolidColorBrush x:Key="CardStepBorder">#26000000</SolidColorBrush>
+          <BoxShadows x:Key="CardStepShadow">0 1 2 0 #1A000000</BoxShadows>
+          <SolidColorBrush x:Key="CardStepHover">#E7E9ED</SolidColorBrush>
+          <SolidColorBrush x:Key="CardStepFocusBorder">#8A000000</SolidColorBrush>
+          <SolidColorBrush x:Key="CardStepPressed">#D9DCE2</SolidColorBrush>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="CardMenuSurface">#17191E</SolidColorBrush>
+          <SolidColorBrush x:Key="CardMenuBorder">#30FFFFFF</SolidColorBrush>
+          <SolidColorBrush x:Key="CardMenuText">#F3F4F6</SolidColorBrush>
+          <SolidColorBrush x:Key="CardMenuMuted">#A0A7B3</SolidColorBrush>
+          <SolidColorBrush x:Key="CardMenuHover">#24FFFFFF</SolidColorBrush>
+          <SolidColorBrush x:Key="CardMenuPressed">#32FFFFFF</SolidColorBrush>
+          <SolidColorBrush x:Key="CardMenuSeparator">#26FFFFFF</SolidColorBrush>
+          <LinearGradientBrush x:Key="CardStepBackground" StartPoint="0%,0%" EndPoint="0%,100%">
+            <GradientStop Color="#30333B" Offset="0"/>
+            <GradientStop Color="#22252B" Offset="1"/>
+          </LinearGradientBrush>
+          <SolidColorBrush x:Key="CardStepBorder">#2EFFFFFF</SolidColorBrush>
+          <BoxShadows x:Key="CardStepShadow">0 1 2 0 #59000000</BoxShadows>
+          <SolidColorBrush x:Key="CardStepHover">#373B44</SolidColorBrush>
+          <SolidColorBrush x:Key="CardStepFocusBorder">#8AFFFFFF</SolidColorBrush>
+          <SolidColorBrush x:Key="CardStepPressed">#454A54</SolidColorBrush>
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </Styles.Resources>
+
+  <!-- Корневое меню -->
+  <Style Selector="ContextMenu.card-menu">
+    <Setter Property="Background" Value="{DynamicResource CardMenuSurface}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource CardMenuBorder}"/>
+    <Setter Property="Foreground" Value="{DynamicResource CardMenuText}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="12"/>
+    <Setter Property="Padding" Value="4"/>
+    <Setter Property="MinWidth" Value="212"/>
+    <Setter Property="MaxWidth" Value="256"/>
+    <Setter Property="MinHeight" Value="0"/>
+    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+    <Setter Property="WindowManagerAddShadowHint" Value="False"/>
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Background="{TemplateBinding Background}"
+                BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}"
+                CornerRadius="{TemplateBinding CornerRadius}"
+                Padding="{TemplateBinding Padding}"
+                MinWidth="{TemplateBinding MinWidth}"
+                MaxWidth="{TemplateBinding MaxWidth}"
+                HorizontalAlignment="{TemplateBinding HorizontalAlignment}">
+          <ItemsPresenter Name="PART_ItemsPresenter"
+                          ItemsPanel="{TemplateBinding ItemsPanel}"
+                          KeyboardNavigation.TabNavigation="Continue"/>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+
+  <!-- Обычная строка: галочка 16 px слева, текст, стрелка подменю справа -->
+  <Style Selector="MenuItem.card-item">
+    <Setter Property="Foreground" Value="{DynamicResource CardMenuText}"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="MinHeight" Value="26"/>
+    <Setter Property="Padding" Value="6,4,8,4"/>
+    <Setter Property="CornerRadius" Value="7"/>
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Panel>
+          <Border Name="Row"
+                  Background="{TemplateBinding Background}"
+                  CornerRadius="{TemplateBinding CornerRadius}"
+                  MinHeight="{TemplateBinding MinHeight}"
+                  Padding="{TemplateBinding Padding}">
+            <Grid ColumnDefinitions="16,*,Auto">
+              <Path Name="Check" Grid.Column="0" Width="16" Height="16" IsVisible="False"
+                    Data="M3.5,8.5 L6.5,11.5 L12.5,4.5" Stretch="None"
+                    Stroke="{TemplateBinding Foreground}" StrokeThickness="1.6"
+                    StrokeLineCap="Round" StrokeJoin="Round" VerticalAlignment="Center"/>
+              <ContentPresenter Name="HeaderText" Grid.Column="1" Margin="6,0,0,0"
+                                Content="{TemplateBinding Header}"
+                                ContentTemplate="{TemplateBinding HeaderTemplate}"
+                                Foreground="{TemplateBinding Foreground}"
+                                RecognizesAccessKey="True"
+                                VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
+              <Path Name="Chevron" Grid.Column="2" Width="5" Height="9" Margin="12,0,0,0" IsVisible="False"
+                    Data="M0.5,0.5 L4.5,4.5 L0.5,8.5" Stretch="None"
+                    Stroke="{DynamicResource CardMenuMuted}" StrokeThickness="1.3"
+                    StrokeLineCap="Round" StrokeJoin="Round" VerticalAlignment="Center"/>
+            </Grid>
+          </Border>
+          <Popup Name="PART_Popup"
+                 WindowManagerAddShadowHint="False"
+                 Placement="RightEdgeAlignedTop"
+                 HorizontalOffset="-4"
+                 VerticalOffset="-5"
+                 IsLightDismissEnabled="False"
+                 IsOpen="{TemplateBinding IsSubMenuOpen, Mode=TwoWay}">
+            <Border Background="{DynamicResource CardMenuSurface}"
+                    BorderBrush="{DynamicResource CardMenuBorder}"
+                    BorderThickness="1"
+                    CornerRadius="12"
+                    Padding="4"
+                    MinWidth="196"
+                    MaxWidth="256"
+                    TextElement.FontSize="{TemplateBinding FontSize}"
+                    TextElement.Foreground="{DynamicResource CardMenuText}">
+              <ItemsPresenter Name="PART_ItemsPresenter"
+                              ItemsPanel="{TemplateBinding ItemsPanel}"/>
+            </Border>
+          </Popup>
+        </Panel>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="MenuItem.card-item:checked /template/ Path#Check">
+    <Setter Property="IsVisible" Value="True"/>
+  </Style>
+  <Style Selector="MenuItem.card-item:not(:empty) /template/ Path#Chevron">
+    <Setter Property="IsVisible" Value="True"/>
+  </Style>
+  <Style Selector="MenuItem.card-item:selected /template/ Border#Row">
+    <Setter Property="Background" Value="{DynamicResource CardMenuHover}"/>
+  </Style>
+  <Style Selector="MenuItem.card-item:pressed /template/ Border#Row:pointerover">
+    <Setter Property="Background" Value="{DynamicResource CardMenuPressed}"/>
+  </Style>
+  <Style Selector="MenuItem.card-item:disabled /template/ Border#Row">
+    <Setter Property="Opacity" Value="0.45"/>
+  </Style>
+
+  <!-- Строка со степпером «Название  [−] 95 % [+]»: подсветки строки нет, нажимаются только кнопки -->
+  <Style Selector="MenuItem.card-stepper">
+    <Setter Property="Foreground" Value="{DynamicResource CardMenuText}"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="MinHeight" Value="26"/>
+    <Setter Property="Padding" Value="6,1,8,1"/>
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Name="Row"
+                Background="{TemplateBinding Background}"
+                MinHeight="{TemplateBinding MinHeight}"
+                Padding="{TemplateBinding Padding}">
+          <ContentPresenter Name="HeaderText"
+                            Content="{TemplateBinding Header}"
+                            ContentTemplate="{TemplateBinding HeaderTemplate}"
+                            Foreground="{TemplateBinding Foreground}"
+                            VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+
+  <!-- Кнопки «−» и «+» -->
+  <Style Selector="Button.card-step">
+    <Setter Property="Width" Value="20"/>
+    <Setter Property="Height" Value="18"/>
+    <Setter Property="MinWidth" Value="0"/>
+    <Setter Property="MinHeight" Value="0"/>
+    <Setter Property="Margin" Value="0,1"/>
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="CornerRadius" Value="5"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="FocusAdorner" Value="{x:Null}"/>
+    <Setter Property="Background" Value="{DynamicResource CardStepBackground}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource CardStepBorder}"/>
+    <Setter Property="Foreground" Value="{DynamicResource CardMenuText}"/>
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Panel>
+          <!-- Раздельные элементы сохраняют позицию знака при растеризации тени в RenderTargetBitmap. -->
+          <Border Name="Face"
+                  Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}"
+                  CornerRadius="{TemplateBinding CornerRadius}"
+                  BoxShadow="{DynamicResource CardStepShadow}"/>
+          <Panel Name="Glyph" Width="8" Height="8" HorizontalAlignment="Center"
+                 VerticalAlignment="Center" IsHitTestVisible="False" UseLayoutRounding="False">
+            <Border Name="MinusBar" Width="8" Height="1.5" CornerRadius="0.75"
+                    Background="{TemplateBinding Foreground}"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <Border Name="PlusBar" Width="1.5" Height="8" CornerRadius="0.75"
+                    Background="{TemplateBinding Foreground}" IsVisible="False"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Panel>
+        </Panel>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="Button.card-step.step-more /template/ Border#PlusBar">
+    <Setter Property="IsVisible" Value="True"/>
+  </Style>
+  <Style Selector="Button.card-step:pointerover:not(:disabled) /template/ Border#Face">
+    <Setter Property="Background" Value="{DynamicResource CardStepHover}"/>
+  </Style>
+  <Style Selector="Button.card-step:focus-visible /template/ Border#Face">
+    <Setter Property="BorderBrush" Value="{DynamicResource CardStepFocusBorder}"/>
+  </Style>
+  <Style Selector="Button.card-step:pressed:not(:disabled) /template/ Border#Face">
+    <Setter Property="Background" Value="{DynamicResource CardStepPressed}"/>
+    <Setter Property="BoxShadow" Value="none"/>
+  </Style>
+  <Style Selector="Button.card-step:disabled">
+    <Setter Property="Opacity" Value="0.4"/>
+  </Style>
+  <Style Selector="Button.card-step:disabled /template/ Border#Face">
+    <Setter Property="BoxShadow" Value="none"/>
+  </Style>
+
+  <!-- «Версия X.Y.Z»: неинтерактивная подпись, текст выровнен по тексту пунктов (16 px галочки + 6 px) -->
+  <Style Selector="MenuItem.card-version">
+    <Setter Property="Foreground" Value="{DynamicResource CardMenuMuted}"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="FontSize" Value="11"/>
+    <Setter Property="MinHeight" Value="20"/>
+    <Setter Property="Padding" Value="6,1,8,3"/>
+    <Setter Property="Focusable" Value="False"/>
+    <Setter Property="IsHitTestVisible" Value="False"/>
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Name="Row"
+                Background="{TemplateBinding Background}"
+                MinHeight="{TemplateBinding MinHeight}"
+                Padding="{TemplateBinding Padding}">
+          <ContentPresenter Name="HeaderText" Margin="22,0,0,0"
+                            Content="{TemplateBinding Header}"
+                            Foreground="{TemplateBinding Foreground}"
+                            VerticalAlignment="Center" HorizontalAlignment="Left"/>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+
+  <!-- Разделитель -->
+  <Style Selector="Separator.card-sep">
+    <Setter Property="Focusable" Value="False"/>
+    <Setter Property="Height" Value="7"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Height="1" Margin="6,3" VerticalAlignment="Center"
+                Background="{DynamicResource CardMenuSeparator}"/>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+</Styles>

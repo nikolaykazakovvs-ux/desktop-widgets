@@ -10,12 +10,13 @@ public sealed class NetworkRecovery : IDisposable
     readonly object gate = new();
     readonly Timer timer;
     readonly Action retry;
+    readonly Func<bool> isOffline;
     readonly TimeSpan reconnectDelay, retryInterval;
     bool waiting, disposed, subscribed;
     long dueAt;
 
     public NetworkRecovery(Action retry, Action<string> log)
-        : this(retry, TimeSpan.FromSeconds(3), TimeSpan.FromMinutes(1))
+        : this(retry, TimeSpan.FromSeconds(3), TimeSpan.FromMinutes(1), IsOffline)
     {
         try
         {
@@ -30,11 +31,12 @@ public sealed class NetworkRecovery : IDisposable
         }
     }
 
-    internal NetworkRecovery(Action retry, TimeSpan reconnectDelay, TimeSpan retryInterval)
+    internal NetworkRecovery(Action retry, TimeSpan reconnectDelay, TimeSpan retryInterval, Func<bool> isOffline = null)
     {
         this.retry = retry;
         this.reconnectDelay = reconnectDelay;
         this.retryInterval = retryInterval;
+        this.isOffline = isOffline ?? (() => false);
         timer = new Timer(_ => Fire());
     }
 
@@ -79,7 +81,7 @@ public sealed class NetworkRecovery : IDisposable
             if (remaining > 0) { timer.Change(TimeSpan.FromMilliseconds(remaining), Timeout.InfiniteTimeSpan); return; }
             Arm(retryInterval);
         }
-        retry();
+        if (!isOffline()) retry();
     }
 
     public void Dispose()

@@ -4,6 +4,7 @@ using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
@@ -33,8 +34,15 @@ namespace DesktopWidgets.Limits.App
         public override void Initialize()
         {
             Styles.Add(new FluentTheme());
+            Styles.Add(CardMenuStyle());
             Name = "Лимиты нейросетей";
         }
+
+        // Меню карточки в цветах CardWindow.Palette; подключается после FluentTheme, чтобы перекрыть его оформление.
+        internal static IStyle CardMenuStyle() => new StyleInclude(new Uri("avares://LimitsXplat/"))
+        {
+            Source = new Uri("avares://LimitsXplat/CardMenuStyles.axaml")
+        };
 
         public override void OnFrameworkInitializationCompleted()
         {
@@ -200,12 +208,17 @@ namespace DesktopWidgets.Limits.App
         void OpenSettings(bool subscriptions)
         {
             DismissPreview(true);
-            if (settings != null) { settings.SelectTab(subscriptions); settings.Activate(); return; }
+            if (settings != null)
+            {
+                settings.SelectTab(subscriptions);
+                if (settings.ShowActivated) settings.Activate();
+                return;
+            }
             settings = new SettingsWindow(State, Controller.DefaultServices, Controller.Last, ApplySettings,
                 subscriptions, Program.Options.RefreshSeconds, () => Controller.Publisher.Sink.LastError,
-                Program.Options.FixtureUsage == null ? Controller : null, LoginAsync);
+                Program.Options.FixtureUsage == null ? Controller : null, id => LoginAsync(id, settings?.CommandOverride(id)));
             settings.Closed += (_, __) => settings = null;
-            if (Card.IsVisible) _ = settings.ShowDialog(Card);
+            if (settings.ShowActivated && Card.IsVisible) _ = settings.ShowDialog(Card);
             else settings.Show();
         }
 

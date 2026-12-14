@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading.Tasks;
 using DesktopWidgets.Limits.Platform;
 
@@ -10,14 +9,12 @@ namespace DesktopWidgets.Limits.App
     {
         readonly HashSet<string> activeLogins = new();
 
-        async Task LoginAsync(string id)
+        async Task LoginAsync(string id, string commandOverride = null)
         {
             if (id is not ("claude" or "kimi" or "codex") || !activeLogins.Add(id)) return;
             try
             {
-                var service = Controller.Services.FirstOrDefault(s => s.Id == id);
-                if (service == null) return;
-                string executable = Controller.Runner.Resolve(service.Command, id);
+                string executable = Controller.ResolveExecutable(id, commandOverride);
                 if (executable == null) { ShowMenuError("Сначала установите CLI провайдера."); return; }
                 int? result = OperatingSystem.IsMacOS() ? await MacCliLogin.RunAsync(executable, id)
                     : OperatingSystem.IsWindows() ? await WindowsCliLogin.RunAsync(executable, id) : null;

@@ -14,6 +14,18 @@ namespace DesktopWidgets.Limits.Providers
     {
         public static void Apply(ServiceSnapshot snap, IDictionary<string, object> rl, DateTime now)
         {
+            var week = snap.Bars.FirstOrDefault(b => b.Quota != null
+                && b.Quota.PoolId == "subscription.general" && b.Quota.WindowId == "seven_day");
+            if (week != null)
+            {
+#if NET10_0_OR_GREATER
+                week.Parts = WeeklyParts(rl);
+#endif
+                object session;
+                if (week.Used >= 100 && rl.TryGetValue("five_hour", out session) && session == null)
+                    week.Note = "5-часовое окно закрыто до сброса недели";
+            }
+
             // Заблокированное окно
             foreach (var kv in rl)
             {
@@ -21,7 +33,7 @@ namespace DesktopWidgets.Limits.Providers
                 if (reason != null)
                 {
                     snap.Attention = true;
-                    snap.Message = "Лимит заблокирован (" + reason + ")";
+                    snap.Message = "Лимит заблокирован";
                     break;
                 }
             }
@@ -29,7 +41,11 @@ namespace DesktopWidgets.Limits.Providers
             // a) кредиты в долларах
             foreach (var kv in rl)
             {
-                if (IsLimitKey(kv.Key) || Json.Obj(kv.Value) == null) continue;
+                if (IsLimitKey(kv.Key) || kv.Key == "extra_usage" || kv.Key == "spend"
+#if NET10_0_OR_GREATER
+                    || IsDuetKey(kv.Key)
+#endif
+                    || Json.Obj(kv.Value) == null) continue;
                 double? limit = Json.Num(Json.Get(kv.Value, "limit_dollars"));
                 if (!limit.HasValue || limit.Value <= 0 || double.IsInfinity(limit.Value) || double.IsNaN(limit.Value)) continue;
                 double? usedValue = NonNegative(Json.Get(kv.Value, "used_dollars"));
@@ -58,11 +74,11 @@ namespace DesktopWidgets.Limits.Providers
                         break;
                     case "omelette_promotional":
                         e.Label = "Промо-кредит";
-                        e.Tip = "Дополнительный кредит тарифа (ключ ответа: " + kv.Key + ").";
+                        e.Tip = "Дополнительный кредит тарифа.";
                         break;
                     default:
                         e.Label = "Дополнительный кредит";
-                        e.Tip = "Дополнительный кредит тарифа (ключ ответа: " + kv.Key + ").";
+                        e.Tip = "Дополнительный кредит тарифа.";
                         break;
                 }
                 e.Icon = kv.Key == "iguana_necktie" ? "\uE753" : "\uE8C7";
@@ -88,7 +104,8 @@ namespace DesktopWidgets.Limits.Providers
                 double u5 = Util(rl, "five_hour") ?? 0, u7 = Util(rl, "seven_day") ?? 0;
                 var e = new ExtraItem();
                 e.Icon = "\uE8C7";
-                e.Label = "Usage credits";
+                e.Label = "Кредиты использования";
+                e.CompactRow = true;
                 e.Value = (used.HasValue ? CreditStats.Money(used.Value, cur) : "нет данных")
                     + (limit > 0 ? " из " + CreditStats.Money(limit.Value, cur) : "");
                 e.Fill = limit > 0 ? used / limit : (double?)null;
@@ -103,39 +120,20 @@ namespace DesktopWidgets.Limits.Providers
                 }
             }
 
-            // c) расход по продуктам
-            var rows = Json.Arr(Json.Get(rl, "seven_day_breakdown.rows"));
-            if (rows != null)
-            {
-                var parts = new List<ExtraPart>();
-                foreach (var row in rows)
+#if !NET10_0_OR_GREATER
+            var parts = WeeklyParts(rl);
+            if (parts != null)
+                snap.Extras.Add(new ExtraItem
                 {
-                    string key = Json.Str(Json.Get(row, "key"));
-                    string name;
-                    switch (key)
-                    {
-                        case "claude_code": name = "Claude Code"; break;
-                        case "chat": name = "Чаты"; break;
-                        case "cowork": name = "Cowork"; break;
-                        case "other": name = "Прочее"; break;
-                        default: name = Json.Str(Json.Get(row, "display_name")) ?? key; break;
-                    }
-                    double? percent = NonNegative(Json.Get(row, "percent"));
-                    if (percent.HasValue && percent.Value <= 100 && !string.IsNullOrWhiteSpace(name))
-                        parts.Add(new ExtraPart { Key = key, Name = name, Percent = percent.Value });
-                }
-                if (parts.Any(x => x.Percent > 0))
-                    snap.Extras.Add(new ExtraItem
-                    {
-                        Label = "Неделя по продуктам",
-                        Accent = "neutral",
-                        Parts = parts,
-                        ExpiresAt = Json.Time(Json.Get(rl, "seven_day.resets_at")),
-                        Tip = "Доли расхода недельного лимита по продуктам Claude."
-                    });
-            }
+                    Label = "Неделя по продуктам",
+                    Accent = "neutral",
+                    Parts = parts,
+                    ExpiresAt = Json.Time(Json.Get(rl, "seven_day.resets_at")),
+                    Tip = "Доли расхода недельного лимита по продуктам Claude."
+                });
+#endif
 
-            // d) бесплатные сбросы (структура известна лишь из схемы CLI — разбор защитный)
+            // Бесплатные сбросы
             double resets = 0;
             DateTime? until = null;
             var grants = Json.Arr(Json.Get(rl, "cedar_ember.grants"));
@@ -144,7 +142,8 @@ namespace DesktopWidgets.Limits.Providers
                 {
                     double left = NonNegative(Json.Get(g, "resets_left")) ?? 0;
                     DateTime? ge = Json.Time(Json.Get(g, "ends_at"));
-                    if (left <= 0 || left != Math.Truncate(left) || (ge.HasValue && ge.Value.ToUniversalTime() <= now.ToUniversalTime())) continue;
+                    if (Json.Bool(Json.Get(g, "usable_now")) == false || left <= 0 || left != Math.Truncate(left)
+                        || (ge.HasValue && ge.Value.ToUniversalTime() <= now.ToUniversalTime())) continue;
                     resets += left;
                     if (ge.HasValue && (!until.HasValue || ge.Value < until.Value)) until = ge;
                 }
@@ -158,9 +157,39 @@ namespace DesktopWidgets.Limits.Providers
                     Value = Math.Round(resets).ToString("0", CultureInfo.InvariantCulture),
                     Detail = until.HasValue ? "до " + Fmt.When(until.Value, now) : null,
                     Accent = "ok",
-                    ExpiresAt = until,
+                    CompactRow = true,
+                    ExpiresAt = avail > 0 ? null : until,
                     Tip = "Бесплатный сброс лимита Claude: применяется в Claude Code (/usage)."
                 });
+        }
+
+        static List<ExtraPart> WeeklyParts(object limits)
+        {
+            var rows = Json.Arr(Json.Get(limits, "seven_day_breakdown.rows"));
+            if (rows == null) return null;
+            var parts = new List<ExtraPart>();
+            foreach (var row in rows)
+            {
+                string key = Json.Str(Json.Get(row, "key"));
+                string name;
+                switch (key)
+                {
+                    case "claude_code": name = "Claude Code"; break;
+                    case "chat": name = "Чаты"; break;
+                    case "cowork": name = "Cowork"; break;
+                    case "other": name = "Прочее"; break;
+                    default: continue;
+                }
+                double? percent = NonNegative(Json.Get(row, "percent"));
+                if (percent > 0 && percent <= 100 && !parts.Any(p => p.Key == key))
+                    parts.Add(new ExtraPart { Key = key, Name = name, Percent = percent.Value });
+            }
+            return parts.Count > 0 ? parts : null;
+        }
+
+        public static bool IsDuetKey(string key)
+        {
+            return key == "maple_sundial" || key == "kumquat_keel" || key == "amber_ladder" || key == "tangelo";
         }
 
         static double? NonNegative(object raw)

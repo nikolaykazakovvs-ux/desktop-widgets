@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,6 +16,8 @@ namespace DesktopWidgets.Limits.App;
 
 public sealed partial class App
 {
+    const string ArchiveFailurePrefix = "Ошибка установки из архива: ";
+    const string AutoInstallDeferred = "Автоустановка отложена.";
     AppUpdater updater;
     readonly UpdateOffer offer = new();
     ReleaseAsset available => offer.Asset;
@@ -35,7 +38,8 @@ public sealed partial class App
             updating = true;
             try { await updater.FromZip(request.Archive, request.Sha256, null); }
             catch { updating = false; throw; }
-        }, () => Dispatcher.UIThread.Post(() => desktop.Shutdown()), updater.Log, inboxLifetime.Token);
+        }, () => Dispatcher.UIThread.Post(() => desktop.Shutdown()),
+            message => updater.Log(ArchiveFailurePrefix + message.ReplaceLineEndings(" ")), inboxLifetime.Token);
         if (options.HealthMarker is {} marker)
         {
             var folder = Path.Combine(updater.Updates, "staging", AppUpdater.Version);
@@ -96,8 +100,9 @@ public sealed partial class App
                 using var reader = new StreamReader(file);
                 while (reader.ReadLine() is {} line)
                 {
-                    string message = line[(line.IndexOf(' ') + 1)..];
-                    updateStatus = message;
+                    int separator = line.IndexOf(' ');
+                    if (separator > 0 && DateTimeOffset.TryParse(line.AsSpan(0, separator), CultureInfo.InvariantCulture,
+                        DateTimeStyles.None, out _)) updateStatus = line[(separator + 1)..];
                 }
                 statusLogSize = file.Position;
             }
@@ -106,10 +111,42 @@ public sealed partial class App
         catch (UnauthorizedAccessException) { }
     }
 
+    // Error records written by the app and the platform helpers, plus recognised legacy archive diagnostics.
+    static readonly string[] UpdateFailurePrefixes =
+    {
+        "Ошибка проверки:", "Ошибка обновления:", "Ошибка обновления ", "Ошибка восстановления:", ArchiveFailurePrefix,
+        "Сбой восстановления ", "Восстановление не удалось:", "Запущена прежняя версия:",
+        "Запущена прежняя версия. Обновление ", "Истекло время ожидания завершения приложения.",
+        "Новая версия не прошла ", "Другая копия уже обновляет эту установку.",
+        "Архив другого продукта", "Архив не содержит ожидаемую более новую версию.", "Имя архива отличается от манифеста.",
+        "SHA-256 отличается от ", "Не совпадает размер или SHA-256 файла ", "Недопустимый путь в архиве."
+    };
+
+    internal string UpdateAlertText() => UpdateAlert(updater?.RecoveryFailure, updateStatus);
+
+    internal static string UpdateAlert(string recoveryFailure, string status)
+    {
+        if (!string.IsNullOrWhiteSpace(recoveryFailure)) return WithoutHelperPid(recoveryFailure.Trim());
+        string text = status?.Trim();
+        if (string.IsNullOrEmpty(text)) return null;
+        if (text.StartsWith("Ошибка обновления ", StringComparison.Ordinal) &&
+            text.Contains(": " + AutoInstallDeferred, StringComparison.Ordinal)) return null;
+        foreach (string prefix in UpdateFailurePrefixes)
+            if (text.StartsWith(prefix, StringComparison.Ordinal)) return WithoutHelperPid(text);
+        return null;
+    }
+
+    static string WithoutHelperPid(string text)
+    {
+        int suffix = text.LastIndexOf(" PID=", StringComparison.Ordinal);
+        return suffix >= 0 && suffix + 5 < text.Length && text.AsSpan(suffix + 5).IndexOfAnyExceptInRange('0', '9') < 0
+            ? text[..suffix] : text;
+    }
+
     void ReportUpdate(string message, bool display)
     {
         updateStatus = message;
-        updater.Log(message);
+        updater.Log(message.ReplaceLineEndings(" "));
         if (Tray != null) Tray.ToolTipText = "Лимиты нейросетей · " + message;
         SyncTray();
         if (display) ShowMenuError(message);
@@ -147,6 +184,7 @@ public sealed partial class App
             })) return;
             ((IClassicDesktopStyleApplicationLifetime)ApplicationLifetime).Shutdown();
         }
+        catch (OperationCanceledException ex) when (automatic && ex.Message == AutoInstallDeferred) { }
         catch (Exception ex)
         {
             ReportUpdate($"Ошибка обновления {available.Version}: {ex.Message} Повтор — вручную или после следующей проверки.", !automatic);
@@ -158,6 +196,7 @@ public sealed partial class App
     {
         if (updater == null || updating) return;
         updating = true;
+        bool declined = false;
         try
         {
             var files = await Card.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions {
@@ -165,10 +204,15 @@ public sealed partial class App
             if (files.Count != 1) return;
             using var file = files[0];
             string path = file.TryGetLocalPath() ?? throw new IOException("Требуется локальный ZIP-файл.");
-            await updater.FromZip(path, null, hash => ConfirmUpdate("Сверьте SHA-256 архива:\n" + hash, "Установить"));
+            await updater.FromZip(path, null, async hash =>
+            {
+                declined = !await ConfirmUpdate("Сверьте SHA-256 архива:\n" + hash, "Установить");
+                return !declined;
+            });
             ((IClassicDesktopStyleApplicationLifetime)ApplicationLifetime).Shutdown();
         }
-        catch (Exception ex) { ReportUpdate(ex.Message, true); }
+        catch (OperationCanceledException) when (declined) { }
+        catch (Exception ex) { ReportUpdate(ArchiveFailurePrefix + ex.Message, true); }
         finally { updating = false; SyncTray(); }
     }
 

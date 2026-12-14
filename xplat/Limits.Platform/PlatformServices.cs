@@ -63,9 +63,21 @@ namespace DesktopWidgets.Limits.Platform
         readonly TimeSpan period, threshold;
         readonly object gate = new object();
         DateTime last;
+        DateTime? lastWake;
+        int wakeCount;
 
         public event Action<TimeSpan> Woke;   // аргумент — длительность сна (оценка)
-        public int WakeCount { get; private set; }
+        public int WakeCount { get { lock (gate) return wakeCount; } }
+
+        public bool WokeWithin(TimeSpan interval)
+        {
+            lock (gate)
+            {
+                if (!lastWake.HasValue) return false;
+                var age = utcNow() - lastWake.Value;
+                return age >= TimeSpan.Zero && age < interval;
+            }
+        }
 
         public WakeDetector(TimeSpan period, TimeSpan threshold, Func<DateTime> utcNow = null, bool startTimer = true)
         {
@@ -84,12 +96,11 @@ namespace DesktopWidgets.Limits.Platform
                 var now = utcNow();
                 gap = now - last;
                 last = now;
+                if (gap <= period + threshold) return;
+                lastWake = now;
+                wakeCount++;
             }
-            if (gap > period + threshold)
-            {
-                WakeCount++;
-                Woke?.Invoke(gap - period);
-            }
+            Woke?.Invoke(gap - period);
         }
 
         public void Dispose() => timer?.Dispose();

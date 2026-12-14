@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using DesktopWidgets.Limits.Core;
 using DesktopWidgets.Limits.Core.Antigravity;
+using DesktopWidgets.Limits.Core.Claude;
 using DesktopWidgets.Limits.Providers;
 using Xunit;
 
@@ -45,6 +47,50 @@ namespace DesktopWidgets.Limits.Tests
             Assert.Contains(windows, w => Json.Num(Json.Get(w, "used_percent")) == 100 && Json.Num(Json.Get(w, "remaining_percent")) == 0);
             Assert.Contains(windows, w => Json.Get(w, "used_percent") == null && Json.Get(w, "measured_at") == null);
             Assert.DoesNotContain("AI-кредиты", Json.Serialize(provider, false));
+        }
+
+        [Theory]
+        [InlineData(0, "ok")]
+        [InlineData(0.1, "partial")]
+        public void DisabledFiveHourBucketIsInformationalOnlyWhenTheSamePoolExhaustsItsWeek(double remaining, string status)
+        {
+            var usage = """
+                {"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[
+                {"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":1}]},
+                {"name":"Claude and GPT models","buckets":[{"window":"5h","disabled":true},{"window":"weekly","remaining_fraction":0}]}
+                ]}}}
+                """.Replace("\"remaining_fraction\":0", "\"remaining_fraction\":" + Json.Serialize(remaining, false));
+            var runner = new FakeRunner { Usage = Success(usage) };
+            var antigravity = new AntigravityCollector(runner, runner, () => Now).Collect(Config(), 1);
+            var disabled = Assert.Single(antigravity.Bars, b => b.Note == "отключено");
+            Assert.Null(disabled.Used);
+            Assert.Equal(remaining == 0, disabled.Informational);
+            var provider = QuotasProjection.ProjectProvider(antigravity);
+            Assert.Equal(status, provider["status"]);
+            var pools = Json.Arr(provider["pools"]);
+            var claudeGpt = Assert.Single(pools, p => Json.Str(Json.Get(p, "pool_id")) == "subscription.claude_gpt");
+            Assert.Equal(remaining == 0 ? 1 : 2, Json.Arr(Json.Get(claudeGpt, "windows")).Count);
+
+            if (remaining != 0) return;
+            var claude = new ServiceSnapshot { Id = "claude", Status = SvcStatus.Ok, LastAttemptAt = Now, Plan = "Max" };
+            Assert.True(ClaudeParser.FillFromUsage(claude, Json.Parse("""
+                {"rate_limits":{"five_hour":null,"seven_day":{"utilization":100},
+                   "model_scoped":[{"display_name":"Fable","utilization":25}],
+                   "maple_sundial":{"state":"available","used_dollars":154.84,"limit_dollars":500}}}
+                """), Now));
+            Assert.Single(claude.Bars, b => b.Quota != null).Quota.MeasuredAt = Now;
+            string[] providers = [Json.Serialize(QuotasProjection.ProjectProvider(claude), false), Json.Serialize(provider, false)];
+            string wire = QuotasProjection.Serialize(providers, 300000, "fixture", Now.AddSeconds(1));
+            Assert.Equal("ok", Json.Get(Json.Parse(wire), "status"));
+            Assert.DoesNotContain("Fable", wire);
+            Assert.DoesNotContain("Max", wire);
+            Assert.DoesNotContain("Duet", wire);
+            string directory = Environment.GetEnvironmentVariable("XPLAT_CONTRACT_OUT");
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+                File.WriteAllText(Path.Combine(directory, "stage1-exhausted-week.json"), wire);
+            }
         }
 
         [Fact]

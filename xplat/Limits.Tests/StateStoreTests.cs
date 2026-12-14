@@ -10,6 +10,40 @@ namespace DesktopWidgets.Limits.Tests;
 
 public class StateStoreTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ClaudeDesktopOptInRoundTripsAndLegacyWritesKeepIt(bool optedIn)
+    {
+        var directory = Directory.CreateTempSubdirectory("limits-desktop-opt-in-");
+        try
+        {
+            var state = new StateStore(directory.FullName);
+            Assert.Null(state.Preferences("claude").AllowDesktopSession);
+            var preferences = new Dictionary<string, ProviderPreferences>
+            {
+                ["claude"] = new(true, true, null, null, null, AllowDesktopSession: optedIn),
+                ["codex"] = new(true, true, null, null, null, AllowDesktopSession: true)
+            };
+            Assert.True(state.TryApplySettings("auto", .95, 1, false, null, preferences));
+            state = new StateStore(directory.FullName);
+            Assert.Equal(optedIn, state.Preferences("claude").AllowDesktopSession);
+            var claude = ServiceConfig.ClaudeDefaults();
+            state.ApplyServiceSettings(claude);
+            Assert.Equal(optedIn, claude.AllowDesktopSession);
+
+            preferences["claude"] = new(true, false, "Team", null, null, "claude-test");
+            Assert.True(state.TryApplySettings("dark", .95, 1, false, null, preferences));
+            var document = Json.Parse(File.ReadAllText(state.ConfigPath));
+            Assert.Equal(optedIn, Json.Bool(Json.Get(document, "services.claude.allowDesktopSession")));
+            Assert.Null(Json.Get(document, "services.codex.allowDesktopSession"));
+            var stored = new StateStore(directory.FullName).Preferences("claude");
+            Assert.Equal(optedIn, stored.AllowDesktopSession);
+            Assert.Equal("claude-test", stored.Command);
+        }
+        finally { directory.Delete(true); }
+    }
+
     [Fact]
     public void UnreadableStartupDoesNotApplyFallbackPlacementAfterFileIsReleased()
     {

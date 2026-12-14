@@ -7,7 +7,7 @@ using System.Threading;
 namespace DesktopWidgets.Limits.Core
 {
     // Проекция в публичный контракт quotas-snapshot 1.0.0 (telemetry/schema). Логика перенесена из
-    // windows/limits-widget/src/TelemetryPublisher.cs без изменений: те же поля, порядок ключей, правила статусов.
+    // windows/limits-widget/src/TelemetryPublisher.cs с исключением UI-строк, явно помеченных сборщиком.
     // Bridge и S.I.G.M.A. читают этот файл одинаково, на какой бы ОС он ни был записан.
     public static class QuotasProjection
     {
@@ -32,7 +32,8 @@ namespace DesktopWidgets.Limits.Core
             var pools = new List<object>();
             DateTime? latest = null;
             bool known = false, missing = false;
-            foreach (var group in snap.Bars.Where(b => b.Quota != null).GroupBy(b => b.Quota.PoolId).OrderBy(g => g.Key, StringComparer.Ordinal))
+            foreach (var group in snap.Bars.Where(b => !b.Informational && b.Quota != null)
+                .GroupBy(b => b.Quota.PoolId).OrderBy(g => g.Key, StringComparer.Ordinal))
             {
                 var models = QuotaObservation.Models(snap.Id, group.Key);
                 if (models == null) { missing = true; continue; }
@@ -56,7 +57,7 @@ namespace DesktopWidgets.Limits.Core
                 }
                 if (windows.Count > 0) pools.Add(new Dictionary<string, object> { { "pool_id", group.Key }, { "model_ids", models }, { "windows", windows } });
             }
-            if (snap.Bars.Any(b => b.Quota == null)) missing = true;
+            if (snap.Bars.Any(b => !b.Informational && b.Quota == null)) missing = true;
             bool success = snap.Status == SvcStatus.Ok || snap.Status == SvcStatus.Fixture;
             p["pools"] = pools;
             p["measured_at"] = Stamp(latest);
