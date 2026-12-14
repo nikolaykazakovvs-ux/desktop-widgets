@@ -15,8 +15,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Системные ресурсы — установка")]
 [assembly: AssemblyProduct("ResourcesWidget")]
 [assembly: AssemblyDescription("Установка виджета «Системные ресурсы»")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace ResourcesWidgetSetup
 {
@@ -97,7 +97,7 @@ namespace ResourcesWidgetSetup
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool SetDefaultDllDirectories(uint flags);
         public const string AppName = "Системные ресурсы";
-        public const string Version = "1.1.1";
+        public const string Version = "1.2.0";
         public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\ResourcesWidget";
         public static Options Opts;
 

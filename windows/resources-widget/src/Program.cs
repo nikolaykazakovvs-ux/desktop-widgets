@@ -9,8 +9,8 @@ using System.Windows;
 [assembly: AssemblyTitle("Системные ресурсы")]
 [assembly: AssemblyProduct("ResourcesWidget")]
 [assembly: AssemblyDescription("Виджет в трее: процессор, память, видеокарта, диски, сеть и процессы")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace ResourcesWidget
 {
@@ -27,7 +27,8 @@ namespace ResourcesWidget
         public bool Show;           // --show : сразу показать карточку
         public bool Restart;        // --restart : дождаться выхода прежней копии
         public bool Exit;           // --exit : попросить работающую копию завершиться
-        public string ConfigPath, StatePath;
+        public string ConfigPath, StatePath, LogDir;
+        public string SpeedtestState; // --speedtest-state cancelled|error (для --render и --render-journal)
 
         public static CliOptions Parse(string[] args)
         {
@@ -45,6 +46,8 @@ namespace ResourcesWidget
                     case "--columns": o.Columns = next == "2" ? 2 : 1; i++; break;
                     case "--config": o.ConfigPath = next; i++; break;
                     case "--state": o.StatePath = next; i++; break;
+                    case "--log-dir": o.LogDir = next; i++; break;
+                    case "--speedtest-state": o.SpeedtestState = next; i++; break;
                     case "--compact": o.Compact = true; break;
                     case "--transparent": o.Transparent = true; break;
                     case "--show": o.Show = true; break;

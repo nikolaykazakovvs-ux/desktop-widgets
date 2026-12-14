@@ -68,6 +68,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-limits-releas
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\resources-widget\build.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\resources-widget\tests\run-tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\resources-widget\installer\build-setup.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\telemetry\publisher-tests\resources\run.ps1 -CompileOnly
 ```

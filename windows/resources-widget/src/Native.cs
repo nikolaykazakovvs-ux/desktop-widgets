@@ -164,15 +164,31 @@ namespace ResourcesWidget
 
         // MIB_IF_ROW2 (1352 байта): смещения нужных полей.
         public const int IfRowSize = 1352, IfTableFirstRow = 8;
-        public const int IfLuid = 0, IfAlias = 28, IfDescription = 542, IfFlags = 1152, IfOperStatus = 1156;
-        public const int IfReceiveLinkSpeed = 1200, IfInOctets = 1208, IfOutOctets = 1280;
-        public const byte IfFlagFilter = 2, IfFlagConnector = 4;
+        public const int IfLuid = 0, IfIndex = 8, IfGuid = 12, IfAlias = 28, IfDescription = 542;
+        public const int IfType = 1128, IfTunnelType = 1132, IfMediaType = 1136, IfPhysicalMediumType = 1140;
+        public const int IfFlags = 1152, IfOperStatus = 1156;
+        public const int IfTransmitLinkSpeed = 1192, IfReceiveLinkSpeed = 1200, IfInOctets = 1208, IfOutOctets = 1280;
+        public const byte IfFlagHardware = 1, IfFlagFilter = 2, IfFlagConnector = 4;
         public const int IfOperStatusUp = 1;
+        public const ulong NdisLinkSpeedUnknown = 0xFFFFFFFFFFFFFFFFUL;
 
         [DllImport("iphlpapi.dll")]
         public static extern int GetIfTable2(out IntPtr table);
         [DllImport("iphlpapi.dll")]
         public static extern void FreeMibTable(IntPtr table);
+        [DllImport("iphlpapi.dll")]
+        public static extern int GetBestInterface(uint destAddr, out uint bestIfIndex);
+
+        [DllImport("wlanapi.dll")]
+        public static extern uint WlanOpenHandle(uint clientVersion, IntPtr reserved, out uint negotiatedVersion, out IntPtr clientHandle);
+        [DllImport("wlanapi.dll")]
+        public static extern uint WlanCloseHandle(IntPtr clientHandle, IntPtr reserved);
+        [DllImport("wlanapi.dll")]
+        public static extern uint WlanEnumInterfaces(IntPtr clientHandle, IntPtr reserved, out IntPtr interfaceList);
+        [DllImport("wlanapi.dll")]
+        public static extern uint WlanQueryInterface(IntPtr clientHandle, ref Guid interfaceGuid, int opCode, IntPtr reserved, out int dataSize, out IntPtr data, out int wlanOpcodeValueType);
+        [DllImport("wlanapi.dll")]
+        public static extern void WlanFreeMemory(IntPtr mem);
 
         // ---------- общая память программ мониторинга (HWiNFO, AIDA64) ----------
 

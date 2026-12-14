@@ -47,6 +47,11 @@ namespace ResourcesWidget
             if (current != null) current.Close();
         }
 
+        public static void RefreshIfOpen()
+        {
+            if (current != null) current.view.Refresh();
+        }
+
         JournalWindow(Theme t, Config cfg, State state, NetJournal journal, Func<JournalAnchor> anchor, Window owner)
         {
             this.state = state;
@@ -62,7 +67,7 @@ namespace ResourcesWidget
             if (owner != null && owner.IsVisible) Owner = owner;   // поверх карточки и вместе с ней закрывается при выходе
             else Topmost = state.Topmost;
 
-            view = new PeakJournal(t, cfg, MenuStyles.ToolTip(t), journal);
+            view = new PeakJournal(t, cfg, MenuStyles.ToolTip(t), journal, state);
             view.Close = Close;
             content = new System.Windows.Controls.Border { Child = view.Root, LayoutTransform = new ScaleTransform(state.Scale, state.Scale) };
             Content = content;
