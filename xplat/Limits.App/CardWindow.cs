@@ -5,11 +5,13 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Shapes;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using DesktopWidgets.Limits.Core;
@@ -616,16 +618,18 @@ namespace DesktopWidgets.Limits.App
             }
             if (bar.DetailsKey is string key && parts is { Length: > 0 })
             {
-                var details = PartsLegend(parts);
+                var details = PartsTree(parts);
+                AutomationProperties.SetAutomationId(details, "Limits.DetailsTree." + card.Config.Id + "." + key);
                 var disclosure = new ToggleButton
                 {
                     IsChecked = card.ExpandedDetails.Contains(key),
                     Padding = new Thickness(0), Margin = new Thickness(5, 0, 0, 0),
                     MinWidth = 0, MinHeight = 0, Width = 22, Height = 20,
-                    BorderThickness = new Thickness(0), Background = Brushes.Transparent,
+                    BorderThickness = new Thickness(0), Background = Brushes.Transparent, Foreground = palette.Muted,
                     HorizontalContentAlignment = HorizontalAlignment.Center,
                     VerticalContentAlignment = VerticalAlignment.Center
                 };
+                StyleDisclosure(disclosure);
                 void UpdateDisclosure()
                 {
                     details.IsVisible = disclosure.IsChecked == true;
@@ -734,6 +738,68 @@ namespace DesktopWidgets.Limits.App
         }
 
         static string PartLabel(ExtraPart part) => (part.Name ?? part.Key) + " " + Fmt.Percent(part.Percent);
+
+        // Calm chevron in card colors. FluentTheme paints :checked and :pressed with the system accent.
+        // Its state styles target the template presenter, so a local Background would not hold.
+        void StyleDisclosure(ToggleButton button)
+        {
+            button.Classes.Add("details-toggle");
+            // Combined states are chained pseudo-classes (.Class(":checked").Class(":pointerover")); a single ":checked:pointerover" would never match.
+            void State(IBrush background, IBrush foreground, params string[] pseudos)
+            {
+                var selector = new Style(x =>
+                {
+                    var target = x.OfType<ToggleButton>().Class("details-toggle");
+                    foreach (var pseudo in pseudos) target = target.Class(pseudo);
+                    return target.Template().OfType<ContentPresenter>().Name("PART_ContentPresenter");
+                });
+                selector.Setters.Add(new Setter(ContentPresenter.BackgroundProperty, background));
+                selector.Setters.Add(new Setter(ContentPresenter.BorderBrushProperty, Brushes.Transparent));
+                selector.Setters.Add(new Setter(ContentPresenter.ForegroundProperty, foreground));
+                button.Styles.Add(selector);
+            }
+            IBrush hover = palette.Chip;
+            IBrush down = Tint(palette.Muted, 0x38);
+            State(Brushes.Transparent, palette.Muted);
+            State(Brushes.Transparent, palette.Text2, ":checked");
+            State(hover, palette.Text, ":pointerover");
+            State(hover, palette.Text, ":checked", ":pointerover");
+            State(down, palette.Text, ":pressed");
+            State(down, palette.Text, ":checked", ":pressed");
+        }
+
+        static string PartName(ExtraPart part) => string.IsNullOrEmpty(part.Name) ? part.Key : part.Name;
+
+        // Vertical sub-menu of a breakdown: guide line on the left, one row per part (marker, name, percent, micro bar).
+        Border PartsTree(ExtraPart[] parts)
+        {
+            var list = new StackPanel { Spacing = 6 };
+            for (int i = 0; i < parts.Length; i++)
+            {
+                var color = PartColor(parts[i].Key, i);
+                var item = new StackPanel { Spacing = 3 };
+                var head = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+                var dot = Dot(color, 6);
+                dot.Margin = new Thickness(0, 0, 6, 0);
+                head.Children.Add(dot);
+                Put(head, Label(PartName(parts[i]), 11, palette.Text2, trim: true), 1);
+                var percent = Label(Fmt.Percent(parts[i].Percent), 11, palette.Text, FontWeight.SemiBold);
+                percent.Margin = new Thickness(8, 0, 0, 0);
+                Put(head, percent, 2);
+                item.Children.Add(head);
+                var micro = Track(3);
+                micro.UseLayoutRounding = false; // layout rounding snaps the fill to whole pixels: 0.2 % of 192 px would collapse to 0
+                double width = Math.Clamp(parts[i].Percent, 0, 100);
+                AddSegments(micro, new[] { (width, color) }, 100); // strictly proportional: no minimum width
+                item.Children.Add(micro);
+                list.Children.Add(item);
+            }
+            return new Border
+            {
+                Margin = new Thickness(6, 6, 0, 0), Padding = new Thickness(10, 0, 0, 0),
+                BorderBrush = palette.Border, BorderThickness = new Thickness(1.5, 0, 0, 0), Child = list
+            };
+        }
 
         WrapPanel PartsLegend(ExtraPart[] parts)
         {
