@@ -22,8 +22,8 @@ public class WidgetMenuTests
             WidgetCommand.Subscriptions, WidgetCommand.Separator,
             WidgetCommand.LockPosition, WidgetCommand.Compact, WidgetCommand.ResetOrder, WidgetCommand.Separator,
             WidgetCommand.Opacity, WidgetCommand.Scale, WidgetCommand.Separator,
-            WidgetCommand.LaunchAtLogin, WidgetCommand.Updates, WidgetCommand.OpenConfig, WidgetCommand.OpenFolder, WidgetCommand.Separator,
-            WidgetCommand.Quit, WidgetCommand.AppVersion], Commands(card));
+            WidgetCommand.LaunchAtLogin, WidgetCommand.OpenConfig, WidgetCommand.OpenFolder, WidgetCommand.Separator,
+            WidgetCommand.Updates, WidgetCommand.AppVersion, WidgetCommand.Separator, WidgetCommand.Quit], Commands(card));
         Assert.Equal("Подключения и подписки…", card[0].Label);
         var all = Flatten(card).ToArray();
         Assert.DoesNotContain(WidgetCommand.Refresh, all);
@@ -44,8 +44,8 @@ public class WidgetMenuTests
             WidgetCommand.Refresh, WidgetCommand.Subscriptions, WidgetCommand.Separator,
             WidgetCommand.AlwaysOnTop, WidgetCommand.LockPosition, WidgetCommand.Compact, WidgetCommand.ResetOrder, WidgetCommand.Theme,
             WidgetCommand.Separator, WidgetCommand.Opacity, WidgetCommand.Scale, WidgetCommand.Separator,
-            WidgetCommand.LaunchAtLogin, WidgetCommand.Updates, WidgetCommand.OpenConfig, WidgetCommand.OpenFolder, WidgetCommand.Separator,
-            WidgetCommand.Quit, WidgetCommand.AppVersion], Commands(tray));
+            WidgetCommand.LaunchAtLogin, WidgetCommand.OpenConfig, WidgetCommand.OpenFolder, WidgetCommand.Separator,
+            WidgetCommand.Updates, WidgetCommand.AppVersion, WidgetCommand.Separator, WidgetCommand.Quit], Commands(tray));
         Assert.Equal("Скрыть виджет", tray[0].Label);
         Assert.Equal("Показать виджет", WidgetMenu.Build(true, false, true, true, connections: true)[0].Label);
         Assert.DoesNotContain(WidgetCommand.OpenPage, Flatten(tray));
@@ -81,11 +81,33 @@ public class WidgetMenuTests
         var scale = menu.Single(e => e.Command == WidgetCommand.Scale);
         Assert.True(scale.Stepper);
         Assert.Equal([WidgetCommand.ScaleLess, WidgetCommand.ScaleMore], scale.Children.Select(c => c.Command));
-        Assert.Equal(["Запускать при входе", "Обновления", "Файл настроек", "Папка виджета", "Выход", "Версия приложения"],
+        Assert.Equal(["Запускать при входе", "Файл настроек", "Папка виджета", "Обновления", "Версия приложения", "Выход"],
             menu.Where(e => e.Command is WidgetCommand.LaunchAtLogin or WidgetCommand.Updates or WidgetCommand.OpenConfig or
                 WidgetCommand.OpenFolder or WidgetCommand.Quit or WidgetCommand.AppVersion).Select(e => e.Label));
-        Assert.Equal(WidgetCommand.AppVersion, menu.Last().Command);
-        Assert.Equal(WidgetCommand.Quit, menu[^2].Command);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CompactMenuGroupsVersionAndUpdatesAndHasNoStraySeparatorsForAnyFlags(bool tray)
+    {
+        for (int flags = 0; flags < 64; flags++)
+        {
+            bool Has(int bit) => (flags & (1 << bit)) != 0;
+            var menu = WidgetMenu.Build(tray, cardVisible: Has(0), supportsLaunchAtLogin: Has(1),
+                supportsUpdates: Has(2), connections: true, updateAvailable: Has(3),
+                hasCustomOrder: Has(4), hasUpdateError: Has(5));
+            var commands = Commands(menu);
+            WidgetCommand[] expected = Has(2)
+                ? [WidgetCommand.OpenFolder, WidgetCommand.Separator, WidgetCommand.Updates,
+                    WidgetCommand.AppVersion, WidgetCommand.Separator, WidgetCommand.Quit]
+                : [WidgetCommand.OpenFolder, WidgetCommand.Separator, WidgetCommand.AppVersion,
+                    WidgetCommand.Separator, WidgetCommand.Quit];
+            Assert.Equal(expected, commands[^expected.Length..]);
+            AssertNoStrayRulers(menu);
+            foreach (var entry in menu.Where(e => e.Children.Length > 0))
+                AssertNoStrayRulers(entry.Children);
+        }
     }
 
     [Theory]
@@ -153,7 +175,8 @@ public class WidgetMenuTests
         Assert.Equal("Версия приложения", updates.Children.Last().Label);
         Assert.DoesNotContain(WidgetCommand.AppVersion, Flatten(classic));
 
-        var tray = WidgetMenu.Build(true, true, true, true);
+        var tray = WidgetMenu.Build(true, true, true, true, connections: false,
+            updateAvailable: true, hasCustomOrder: false, hasUpdateError: true);
         Assert.Equal([WidgetCommand.ShowHide, WidgetCommand.Separator], Commands(tray).Take(2));
         Assert.Equal(expectedCard, Commands(tray).Skip(2));
         Assert.Contains(classic, e => e.Command == WidgetCommand.Subscriptions && e.Label == "Подписки…");

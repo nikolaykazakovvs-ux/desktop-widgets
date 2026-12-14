@@ -16,11 +16,15 @@
           <SolidColorBrush x:Key="CardMenuHover">#10000000</SolidColorBrush>
           <SolidColorBrush x:Key="CardMenuPressed">#1C000000</SolidColorBrush>
           <SolidColorBrush x:Key="CardMenuSeparator">#16000000</SolidColorBrush>
-          <SolidColorBrush x:Key="CardStepBackground">#0C000000</SolidColorBrush>
-          <SolidColorBrush x:Key="CardStepBorder">#1A000000</SolidColorBrush>
-          <SolidColorBrush x:Key="CardStepHover">#18000000</SolidColorBrush>
+          <LinearGradientBrush x:Key="CardStepBackground" StartPoint="0%,0%" EndPoint="0%,100%">
+            <GradientStop Color="#FFFFFF" Offset="0"/>
+            <GradientStop Color="#ECEEF1" Offset="1"/>
+          </LinearGradientBrush>
+          <SolidColorBrush x:Key="CardStepBorder">#26000000</SolidColorBrush>
+          <BoxShadows x:Key="CardStepShadow">0 1 2 0 #1A000000</BoxShadows>
+          <SolidColorBrush x:Key="CardStepHover">#E7E9ED</SolidColorBrush>
           <SolidColorBrush x:Key="CardStepFocusBorder">#8A000000</SolidColorBrush>
-          <SolidColorBrush x:Key="CardStepPressed">#26000000</SolidColorBrush>
+          <SolidColorBrush x:Key="CardStepPressed">#D9DCE2</SolidColorBrush>
         </ResourceDictionary>
         <ResourceDictionary x:Key="Dark">
           <SolidColorBrush x:Key="CardMenuSurface">#17191E</SolidColorBrush>
@@ -30,11 +34,15 @@
           <SolidColorBrush x:Key="CardMenuHover">#24FFFFFF</SolidColorBrush>
           <SolidColorBrush x:Key="CardMenuPressed">#32FFFFFF</SolidColorBrush>
           <SolidColorBrush x:Key="CardMenuSeparator">#26FFFFFF</SolidColorBrush>
-          <SolidColorBrush x:Key="CardStepBackground">#14FFFFFF</SolidColorBrush>
-          <SolidColorBrush x:Key="CardStepBorder">#26FFFFFF</SolidColorBrush>
-          <SolidColorBrush x:Key="CardStepHover">#26FFFFFF</SolidColorBrush>
+          <LinearGradientBrush x:Key="CardStepBackground" StartPoint="0%,0%" EndPoint="0%,100%">
+            <GradientStop Color="#30333B" Offset="0"/>
+            <GradientStop Color="#22252B" Offset="1"/>
+          </LinearGradientBrush>
+          <SolidColorBrush x:Key="CardStepBorder">#2EFFFFFF</SolidColorBrush>
+          <BoxShadows x:Key="CardStepShadow">0 1 2 0 #59000000</BoxShadows>
+          <SolidColorBrush x:Key="CardStepHover">#373B44</SolidColorBrush>
           <SolidColorBrush x:Key="CardStepFocusBorder">#8AFFFFFF</SolidColorBrush>
-          <SolidColorBrush x:Key="CardStepPressed">#36FFFFFF</SolidColorBrush>
+          <SolidColorBrush x:Key="CardStepPressed">#454A54</SolidColorBrush>
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
     </ResourceDictionary>
@@ -170,46 +178,59 @@
 
   <!-- Кнопки «−» и «+» -->
   <Style Selector="Button.card-step">
-    <Setter Property="Width" Value="22"/>
-    <Setter Property="Height" Value="20"/>
+    <Setter Property="Width" Value="20"/>
+    <Setter Property="Height" Value="18"/>
     <Setter Property="MinWidth" Value="0"/>
     <Setter Property="MinHeight" Value="0"/>
+    <Setter Property="Margin" Value="0,1"/>
     <Setter Property="Padding" Value="0"/>
     <Setter Property="CornerRadius" Value="5"/>
     <Setter Property="BorderThickness" Value="1"/>
-    <Setter Property="FontSize" Value="12"/>
     <Setter Property="FocusAdorner" Value="{x:Null}"/>
     <Setter Property="Background" Value="{DynamicResource CardStepBackground}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource CardStepBorder}"/>
     <Setter Property="Foreground" Value="{DynamicResource CardMenuText}"/>
     <Setter Property="Template">
       <ControlTemplate>
-        <Border Name="Face"
-                Background="{TemplateBinding Background}"
-                BorderBrush="{TemplateBinding BorderBrush}"
-                BorderThickness="{TemplateBinding BorderThickness}"
-                CornerRadius="{TemplateBinding CornerRadius}"
-                Padding="{TemplateBinding Padding}">
-          <ContentPresenter Name="PART_ContentPresenter"
-                            Content="{TemplateBinding Content}"
-                            ContentTemplate="{TemplateBinding ContentTemplate}"
-                            Foreground="{TemplateBinding Foreground}"
-                            HorizontalAlignment="Center" VerticalAlignment="Center"/>
-        </Border>
+        <Panel>
+          <!-- Раздельные элементы сохраняют позицию знака при растеризации тени в RenderTargetBitmap. -->
+          <Border Name="Face"
+                  Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}"
+                  CornerRadius="{TemplateBinding CornerRadius}"
+                  BoxShadow="{DynamicResource CardStepShadow}"/>
+          <Panel Name="Glyph" Width="8" Height="8" HorizontalAlignment="Center"
+                 VerticalAlignment="Center" IsHitTestVisible="False" UseLayoutRounding="False">
+            <Border Name="MinusBar" Width="8" Height="1.5" CornerRadius="0.75"
+                    Background="{TemplateBinding Foreground}"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <Border Name="PlusBar" Width="1.5" Height="8" CornerRadius="0.75"
+                    Background="{TemplateBinding Foreground}" IsVisible="False"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Panel>
+        </Panel>
       </ControlTemplate>
     </Setter>
   </Style>
-  <Style Selector="Button.card-step:pointerover /template/ Border#Face">
+  <Style Selector="Button.card-step.step-more /template/ Border#PlusBar">
+    <Setter Property="IsVisible" Value="True"/>
+  </Style>
+  <Style Selector="Button.card-step:pointerover:not(:disabled) /template/ Border#Face">
     <Setter Property="Background" Value="{DynamicResource CardStepHover}"/>
   </Style>
   <Style Selector="Button.card-step:focus-visible /template/ Border#Face">
     <Setter Property="BorderBrush" Value="{DynamicResource CardStepFocusBorder}"/>
   </Style>
-  <Style Selector="Button.card-step:pressed /template/ Border#Face">
+  <Style Selector="Button.card-step:pressed:not(:disabled) /template/ Border#Face">
     <Setter Property="Background" Value="{DynamicResource CardStepPressed}"/>
+    <Setter Property="BoxShadow" Value="none"/>
   </Style>
   <Style Selector="Button.card-step:disabled">
     <Setter Property="Opacity" Value="0.4"/>
+  </Style>
+  <Style Selector="Button.card-step:disabled /template/ Border#Face">
+    <Setter Property="BoxShadow" Value="none"/>
   </Style>
 
   <!-- «Версия X.Y.Z»: неинтерактивная подпись, текст выровнен по тексту пунктов (16 px галочки + 6 px) -->
@@ -217,8 +238,8 @@
     <Setter Property="Foreground" Value="{DynamicResource CardMenuMuted}"/>
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="FontSize" Value="11"/>
-    <Setter Property="MinHeight" Value="22"/>
-    <Setter Property="Padding" Value="6,3,8,3"/>
+    <Setter Property="MinHeight" Value="20"/>
+    <Setter Property="Padding" Value="6,1,8,3"/>
     <Setter Property="Focusable" Value="False"/>
     <Setter Property="IsHitTestVisible" Value="False"/>
     <Setter Property="Template">

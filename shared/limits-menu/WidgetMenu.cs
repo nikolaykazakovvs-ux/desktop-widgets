@@ -128,6 +128,9 @@ namespace DesktopWidgets.Limits.Menu
             rows.Add(Separator());
             if (supportsLaunchAtLogin)
                 rows.Add(Item(WidgetCommand.LaunchAtLogin, "Запускать при входе"));
+            rows.Add(Item(WidgetCommand.OpenConfig, "Файл настроек"));
+            rows.Add(Item(WidgetCommand.OpenFolder, "Папка виджета"));
+            rows.Add(Separator());
             if (supportsUpdates)
             {
                 var updates = new List<WidgetMenuEntry>();
@@ -145,11 +148,9 @@ namespace DesktopWidgets.Limits.Menu
                 }
                 rows.Add(Item(WidgetCommand.Updates, "Обновления", updates.ToArray()));
             }
-            rows.Add(Item(WidgetCommand.OpenConfig, "Файл настроек"));
-            rows.Add(Item(WidgetCommand.OpenFolder, "Папка виджета"));
+            rows.Add(Item(WidgetCommand.AppVersion, "Версия приложения"));
             rows.Add(Separator());
             rows.Add(Item(WidgetCommand.Quit, "Выход"));
-            rows.Add(Item(WidgetCommand.AppVersion, "Версия приложения"));
             return rows.ToArray();
         }
 

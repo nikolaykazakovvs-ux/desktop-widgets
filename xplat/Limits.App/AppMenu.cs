@@ -79,17 +79,16 @@ namespace DesktopWidgets.Limits.App
         // «Непрозрачность фона   [−] 95 % [+]»: шаг 5 %, меню остаётся открытым (как в 1.1).
         MenuItem StepperItem(WidgetMenuEntry entry, MacLoginItem.Registration? registration)
         {
-            var value = new TextBlock { Width = 44, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            Button Step(WidgetMenuEntry child, string glyph)
+            var value = new TextBlock { Width = 38, FontSize = 11.5, TextAlignment = TextAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center };
+            Button Step(WidgetMenuEntry child, string glyphClass)
             {
-                var button = new Button { Content = glyph, HorizontalContentAlignment = HorizontalAlignment.Center,
-                    VerticalContentAlignment = VerticalAlignment.Center };
-                button.Classes.Add("card-step");
+                var button = new Button { Classes = { "card-step", glyphClass } };
                 Avalonia.Automation.AutomationProperties.SetName(button, entry.Label + " — " + child.Label.ToLowerInvariant());
                 return button;
             }
-            var less = Step(entry.Children[0], "−");
-            var more = Step(entry.Children[1], "+");
+            var less = Step(entry.Children[0], "step-less");
+            var more = Step(entry.Children[1], "step-more");
             void Sync()
             {
                 value.Text = StepperValue(entry.Command);
