@@ -1,20 +1,20 @@
 # Desktop Widgets
 
-[Русский](README.ru.md) · [Project page](https://nikolaykazakovvs-ux.github.io/desktop-widgets/) · [AI Limits guide](xplat/README.md) · [Release v0.5.1](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.5.1)
+[Русский](README.ru.md) · [Project page](https://nikolaykazakovvs-ux.github.io/desktop-widgets/) · [AI Limits guide](xplat/README.md) · [Release v0.6.0](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.6.0)
 
 **AI Limits** shows subscription usage, resets, credits and Codex token activity on Windows and macOS. **System Resources** is a separate Windows widget for hardware readings and network history. Both have a Russian-language interface.
 
 ## Download and run
 
-AI Limits v0.5.1 is out for Windows and macOS: Claude Code verifies observation timestamps against local CLI cache metadata when matching, so Widgets Bridge receives confirmed Claude quotas; the widget also connects installed, signed-in provider CLIs by itself and keeps the flat 1.1 menu. Installed 0.4.0 and 0.5.0 editions offer the update by themselves. AI Limits includes the .NET runtime and updates itself from inside the application. Choose the archive for your machine and extract it.
+AI Limits v0.6.0 is out for Windows and macOS: Claude Duet promo credits from Claude Code when available, with an optional Claude Desktop cache fallback when Claude Code has no Duet record; a vertical tree for the usage breakdown, a 100 % exhaustion mark for the week and a Fable row, a compact Connections window, and a card-style dropdown menu with «−»/«+» buttons and the version shown above «Выход»; polling now recovers by itself after the computer wakes from sleep. Installed 0.4.0–0.5.1 editions offer the update by themselves. AI Limits includes the .NET runtime and updates itself from inside the application. Choose the archive for your machine and extract it.
 
 | Application | Download | Start |
 | --- | --- | --- |
-| AI Limits v0.5.1 | [Windows x64](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.1/Limits-win-x64.zip) | Extract **all** files into a permanent folder and open `LimitsXplat.exe`. For an existing classic WPF installation, see the migration instructions below before the first launch. |
-| AI Limits v0.5.1 | [macOS · Apple Silicon](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.1/Limits-osx-arm64.zip) | Move `Лимиты.app` to Applications and open it in Finder. |
-| AI Limits v0.5.1 | [macOS · Intel](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.5.1/Limits-osx-x64.zip) | Move `Лимиты.app` to Applications and open it in Finder. |
+| AI Limits v0.6.0 | [Windows x64](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.6.0/Limits-win-x64.zip) | Extract **all** files into a permanent folder and open `LimitsXplat.exe`. For an existing classic WPF installation, see the migration instructions below before the first launch. |
+| AI Limits v0.6.0 | [macOS · Apple Silicon](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.6.0/Limits-osx-arm64.zip) | Move `Лимиты.app` to Applications and open it in Finder. |
+| AI Limits v0.6.0 | [macOS · Intel](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/download/v0.6.0/Limits-osx-x64.zip) | Move `Лимиты.app` to Applications and open it in Finder. |
 
-The Mac bundles carry an ad hoc signature and have no Apple notarization. The Windows executable is unsigned. Checksums are in `SHA256SUMS.txt` on the [v0.5.1 release](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.5.1). Run the Mac app from Applications, not from Downloads: an update from a translocated app is refused.
+The Mac bundles carry an ad hoc signature and have no Apple notarization. The Windows executable is unsigned. Checksums are in `SHA256SUMS.txt` on the [v0.6.0 release](https://github.com/nikolaykazakovvs-ux/desktop-widgets/releases/tag/v0.6.0). Run the Mac app from Applications, not from Downloads: an update from a translocated app is refused.
 
 The classic WPF editions require Windows 10/11 x64 and .NET Framework 4.8.
 
@@ -76,7 +76,7 @@ On 18 October 2026, the optional helper was installed on a real Windows host usi
 
 ## AI Limits
 
-### Windows and macOS · v0.5.1
+### Windows and macOS · v0.6.0
 
 On first start the widget finds installed provider CLIs that are already signed in and connects them automatically. **«Подключения и подписки…»** (Connections) shows each provider's status and offers sign-in, a CLI path picker and a rescan. Kimi reads the **Kimi Code CLI** session. If the card shows «Войти в Kimi Code», use that button to sign in.
 
