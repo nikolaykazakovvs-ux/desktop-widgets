@@ -244,6 +244,16 @@ namespace LimitsWidget
             breakdown = snapshot.Extras.SingleOrDefault(e => e.Label == "Неделя по продуктам");
             Check(breakdown != null && breakdown.Parts.Count == 1 && breakdown.Parts[0].Percent == 5,
                 "weekly extra prefers percent of limit and does not replace zero with a share of spend");
+            File.WriteAllText(Path.Combine(fx, "claude-get-usage.json"),
+                "{\"rate_limits\":{\"seven_day\":{\"utilization\":13},\"seven_day_breakdown\":{\"rows\":["
+                + "{\"key\":\"claude_code\",\"percent\":62,\"percent_of_limit\":8},{\"key\":\"cowork\",\"percent\":0,\"percent_of_limit\":0},"
+                + "{\"key\":\"claude_duet\",\"percent\":38,\"percent_of_limit\":5}]}}}");
+            snapshot = new ClaudeProvider().Collect(Ctx(new Config(), "claude", fx));
+            breakdown = snapshot.Extras.SingleOrDefault(e => e.Label == "Неделя по продуктам");
+            Check(breakdown != null && breakdown.Parts.Select(p => p.Key).SequenceEqual(new[] { "claude_code", "claude_duet" })
+                && breakdown.Parts.Select(p => p.Name).SequenceEqual(new[] { "Claude Code", "Claude Duet" })
+                && breakdown.Parts.Select(p => p.Percent).SequenceEqual(new[] { 8.0, 5.0 }),
+                "weekly extra keeps the Claude Duet share of the weekly limit");
         }
 
         static void KimiRatios()

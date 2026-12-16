@@ -97,6 +97,22 @@ namespace DesktopWidgets.Limits.Tests
         }
 
         [Fact]
+        public void WeekBreakdownKeepsTheClaudeDuetShareOfTheWeeklyLimit()
+        {
+            // Shape of a live get_usage answer: the product shares of the limit add up to the weekly utilization.
+            var snapshot = Collect(new Runner { UsageResponse = WrapUsage("""
+                {"rate_limits":{"seven_day":{"utilization":13},
+                  "seven_day_breakdown":{"rows":[{"key":"claude_code","percent":62,"percent_of_limit":8},
+                    {"key":"chat","percent":0,"percent_of_limit":0},{"key":"cowork","percent":0,"percent_of_limit":0},
+                    {"key":"claude_duet","percent":38,"percent_of_limit":5},{"key":"other","percent":0,"percent_of_limit":0}]}}}
+                """) }, new TestLog());
+            var parts = snapshot.Bars.Single(b => b.DetailsKey == "week-products").Parts;
+            Assert.Equal(new[] { "claude_code", "claude_duet" }, parts.Select(p => p.Key));
+            Assert.Equal(new[] { "Claude Code", "Claude Duet" }, parts.Select(p => p.Name));
+            Assert.Equal(new[] { 8d, 5d }, parts.Select(p => p.Percent));
+        }
+
+        [Fact]
         public void ExhaustedWeekShowsProductDetailsAndHidesInactiveModelAndFiveHourWindow()
         {
             const string reset = "2026-11-30T17:00:00Z";

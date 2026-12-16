@@ -177,6 +177,7 @@ namespace DesktopWidgets.Limits.Providers
                     case "claude_code": name = "Claude Code"; break;
                     case "chat": name = "Чаты"; break;
                     case "cowork": name = "Cowork"; break;
+                    case "claude_duet": name = "Claude Duet"; break;
                     case "other": name = "Прочее"; break;
                     default: continue;
                 }

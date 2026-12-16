@@ -884,7 +884,7 @@ namespace DesktopWidgets.Limits.App
         IBrush PartColor(string key, int index) => key switch
         {
             "claude_code" => Brush("#D97757"), "cowork" => palette.Info, "chat" => palette.Ok,
-            "other" => palette.Muted, "kimi_code" => Brush("#2F6BFF"), "kimi_other" => Brush("#8E5CF7"),
+            "claude_duet" => palette.Warn, "other" => palette.Muted, "kimi_code" => Brush("#2F6BFF"), "kimi_other" => Brush("#8E5CF7"),
             _ => index % 2 == 0 ? palette.Info : palette.Warn
         };
 

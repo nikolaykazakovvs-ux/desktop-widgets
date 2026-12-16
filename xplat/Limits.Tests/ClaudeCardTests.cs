@@ -126,6 +126,54 @@ public class ClaudeCardTests
     }
 
     [Fact]
+    public async Task WeekTreeGivesClaudeDuetItsOwnMarkerColor()
+    {
+        var root = Directory.CreateTempSubdirectory("limits-headless-");
+        HeadlessUnitTestSession session = null;
+        try
+        {
+            session = HeadlessUnitTestSession.StartNew(typeof(HeadlessApp));
+            await session.Dispatch(() =>
+            {
+                var state = new StateStore(root.FullName) { Compact = true };
+                var config = ServiceConfig.ClaudeDefaults();
+                var window = new CardWindow(state, [config]);
+                try
+                {
+                    window.ApplyAppearance(false);
+                    var snapshot = new ServiceSnapshot { Id = config.Id, Status = SvcStatus.Ok };
+                    // Duet at an even position: a color picked by position would repeat the Cowork color.
+                    Assert.True(ClaudeParser.FillFromUsage(snapshot, Json.Parse("""
+                        {"rate_limits":{"five_hour":null,"seven_day":{"utilization":13},
+                        "seven_day_breakdown":{"rows":[
+                          {"key":"cowork","percent":10,"percent_of_limit":4},{"key":"claude_code","percent":52,"percent_of_limit":4},
+                          {"key":"claude_duet","percent":38,"percent_of_limit":5}]}}}
+                        """), DateTime.Now));
+                    window.Render(snapshot);
+
+                    var tree = Assert.Single(window.GetLogicalDescendants().OfType<Border>(),
+                        b => AutomationProperties.GetAutomationId(b) == "Limits.DetailsTree.claude.week-products");
+                    var heads = Assert.IsType<StackPanel>(tree.Child).Children.OfType<StackPanel>()
+                        .Select(row => Assert.IsType<Grid>(row.Children[0])).ToArray();
+                    Assert.Equal(new[] { "Cowork", "Claude Code", "Claude Duet" },
+                        heads.Select(head => head.Children.OfType<TextBlock>().First().Text));
+                    Color Marker(Grid head) => Assert.IsAssignableFrom<ISolidColorBrush>(
+                        Assert.Single(head.Children.OfType<Avalonia.Controls.Shapes.Ellipse>()).Fill).Color;
+                    Assert.Equal(Color.Parse("#AA6D00"), Marker(heads[2])); // the card's warning tone
+                    Assert.NotEqual(Marker(heads[0]), Marker(heads[2]));
+                    Assert.NotEqual(Marker(heads[1]), Marker(heads[2]));
+                }
+                finally { window.Close(); }
+            }, TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            if (session != null) await Task.Run(session.Dispose, CancellationToken.None);
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task FillsPartMicroBarsStrictlyProportionallyOnFractionalShares()
     {
         var root = Directory.CreateTempSubdirectory("limits-headless-");

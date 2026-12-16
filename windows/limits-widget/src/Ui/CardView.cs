@@ -653,7 +653,7 @@ namespace LimitsWidget
         {
             switch (key)
             {
-                case "claude_code": case "cowork": case "chat": case "other": case "kimi_code": case "kimi_other": return true;
+                case "claude_code": case "cowork": case "chat": case "claude_duet": case "other": case "kimi_code": case "kimi_other": return true;
                 default: return false;
             }
         }
@@ -666,6 +666,7 @@ namespace LimitsWidget
                 case "claude_code": return Theme.C("#FFD97757");
                 case "cowork": return t.Info;
                 case "chat": return t.Ok;
+                case "claude_duet": return t.Warn;
                 case "other": return ((SolidColorBrush)t.Muted).Color;
                 case "kimi_code": return Theme.C("#FF2F6BFF");
                 case "kimi_other": return Theme.C("#FF8E5CF7");
