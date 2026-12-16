@@ -82,6 +82,21 @@ namespace DesktopWidgets.Limits.Tests
         }
 
         [Fact]
+        public void BreakdownUsesLimitShareBeforeSpendShareAndLegacyUtilization()
+        {
+            var snapshot = Collect(new Runner { UsageResponse = WrapUsage("""
+                {"rate_limits":{"seven_day":{"utilization":5},
+                  "seven_day_breakdown":{"rows":[{"key":"claude_code","percent":100,"percent_of_limit":5},
+                    {"key":"chat","percent":10,"percent_of_limit":0},{"key":"cowork","percent":90,"percent_of_limit":150}]},
+                  "maple_sundial":{"state":"available","used_dollars":25,"limit_dollars":500,
+                    "breakdown":{"rows":[{"key":"messages","percent_of_limit":5,"percent":100,"utilization":40},
+                      {"key":"morning_summary","percent":2,"utilization":60},{"key":"check_ins","utilization":1}]}}}}
+                """) }, new TestLog());
+            Assert.Equal(5, Assert.Single(snapshot.Bars.Single(b => b.DetailsKey == "week-products").Parts).Percent);
+            Assert.Equal(new[] { 5d, 2d, 1d }, snapshot.Bars.Single(b => b.Chip == "Duet").Parts.Select(p => p.Percent));
+        }
+
+        [Fact]
         public void ExhaustedWeekShowsProductDetailsAndHidesInactiveModelAndFiveHourWindow()
         {
             const string reset = "2026-11-30T17:00:00Z";
@@ -202,6 +217,109 @@ namespace DesktopWidgets.Limits.Tests
             Assert.Equal(0, reader.Calls);
             Assert.All(snapshot.Bars, bar => Assert.True(bar.Placeholder));
             Assert.Equal(connection, Controller.Classify("claude", runner.Executable, snapshot).State);
+        }
+
+        [Theory]
+        [InlineData("cli", "reset")]
+        [InlineData("desktop", "end")]
+        [InlineData("desktop", "inactive")]
+        [InlineData("desktop", "inactive-no-quota")]
+        [InlineData("cli", "absent")]
+        [InlineData("cli", "inactive-desktop")]
+        [InlineData("cli", "expired-desktop")]
+        [InlineData("cli", "no-end")]
+        [InlineData("desktop", "expired-cli")]
+        public void RestoresPrivateDuetOnlyWhileLockedAndClearsObsoleteCredit(string source, string stop)
+        {
+            var root = Directory.CreateTempSubdirectory();
+            try
+            {
+                string profile = root.FullName, path = Path.Combine(profile, "last-good-claude-duet.json");
+                string key = "1/0/https://claude.ai/api/organizations/01234567-0000-4000-a000-89abcdef0123/usage?via=plan&pace=1";
+                string promo = """
+                    {"state":"available","used_dollars":25,"limit_dollars":500,"is_active":true,
+                     "ends_at":"2026-11-30T10:00:00Z","resets_at":"2026-11-29T10:00:00Z",
+                     "breakdown":{"rows":[{"key":"messages","percent_of_limit":5,"percent":100}]},"account_id":"canary-private"}
+                    """;
+                if (stop == "end") promo = promo.Replace("2026-11-29", "2026-12-01");
+                if (stop == "no-end") promo = promo.Replace("ends_at", "unknown");
+                var log = new TestLog();
+                DateTime clock = Now;
+                string Shard(string response) => ClaudeSqlFixture.Write(profile, 0,
+                    ClaudeSqlFixture.Row(1, clock, key, System.Text.Encoding.UTF8.GetBytes(response)));
+                LimitBar Poll(string cli = "null", bool allow = true, bool withQuota = true)
+                {
+                    var config = ServiceConfig.ClaudeDefaults();
+                    config.AllowDesktopSession = allow;
+                    string quota = withQuota ? "\"seven_day\":{\"utilization\":5}," : "";
+                    var runner = new Runner { UsageResponse = WrapUsage(
+                        "{\"rate_limits\":{" + quota + "\"maple_sundial\":" + cli + "}}") };
+                    var snapshot = new ClaudeCollector(runner, new TestPaths(), log, () => clock,
+                        new ClaudeDesktopDuetReader(() => [profile]), new ClaudeDuetCache(profile, log)).Collect(config, 1);
+                    Assert.DoesNotContain("Duet", Json.Serialize(QuotasProjection.ProjectProvider(snapshot), false));
+                    return snapshot.Bars.SingleOrDefault(b => b.Chip == "Duet");
+                }
+
+                string file = Shard(source == "desktop" ? "{\"maple_sundial\":" + promo + "}" : "{}");
+                var fresh = source == "desktop" ? Poll() : Poll(promo, allow: false);
+                Assert.Equal("$25 / $500", fresh.Value);
+                Assert.DoesNotContain("локальный снимок", fresh.Tip);
+                string saved = File.ReadAllText(path);
+                Assert.DoesNotContain("canary", saved);
+                Assert.DoesNotContain("claude.ai", saved);
+                clock = Now.AddMinutes(10);
+                using (File.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    Assert.Null(Poll(allow: false));
+                    if (stop != "no-end")
+                    {
+                        var restored = Poll();
+                        Assert.Equal(fresh.Value, restored.Value);
+                        Assert.True(restored.Informational);
+                        Assert.Null(restored.Quota);
+                        Assert.Equal(5, Assert.Single(restored.Parts).Percent);
+                        Assert.Contains(Now.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss"), restored.Tip);
+                        Assert.Equal(saved, File.ReadAllText(path));
+                    }
+                    if (stop == "inactive") Assert.Null(Poll(promo.Replace("true", "false")));
+                    else if (stop == "inactive-no-quota")
+                    {
+                        Assert.Null(Poll(promo.Replace("true", "false"), withQuota: false));
+                        Assert.Null(Poll());
+                    }
+                    else if (stop == "expired-cli") Assert.Null(Poll(promo.Replace("2026-11-30", "2026-11-27")));
+                    else if (stop is "reset" or "end" or "no-end")
+                    {
+                        if (stop != "no-end") clock = Now.AddDays(stop == "reset" ? 1 : 2);
+                        Assert.Null(Poll());
+                    }
+                }
+                if (stop is "inactive-desktop" or "expired-desktop")
+                {
+                    string stopped = stop == "inactive-desktop" ? promo.Replace("true", "false")
+                        : promo.Replace("2026-11-29", "2026-11-27");
+                    Shard("{\"maple_sundial\":" + stopped + "}");
+                    Assert.Null(Poll());
+                }
+                if (stop == "absent") Assert.Null(Poll());
+                Assert.False(File.Exists(path));
+            }
+            finally { root.Delete(recursive: true); }
+        }
+
+        [Fact]
+        public void StateStoreCleansOrphanedDuetTemps()
+        {
+            var root = Directory.CreateTempSubdirectory();
+            try
+            {
+                string temp = Path.Combine(root.FullName, "last-good-claude-duet.json." + Guid.NewGuid().ToString("N") + ".tmp");
+                File.WriteAllText(temp, "orphan");
+                File.SetLastWriteTimeUtc(temp, DateTime.UtcNow.AddDays(-2));
+                _ = new StateStore(root.FullName);
+                Assert.False(File.Exists(temp));
+            }
+            finally { root.Delete(recursive: true); }
         }
 
         static string WrapUsage(string json) =>

@@ -180,7 +180,8 @@ namespace DesktopWidgets.Limits.Providers
                     case "other": name = "Прочее"; break;
                     default: continue;
                 }
-                double? percent = NonNegative(Json.Get(row, "percent"));
+                object limitShare = Json.Get(row, "percent_of_limit");
+                double? percent = limitShare != null ? NonNegative(limitShare) : NonNegative(Json.Get(row, "percent"));
                 if (percent > 0 && percent <= 100 && !parts.Any(p => p.Key == key))
                     parts.Add(new ExtraPart { Key = key, Name = name, Percent = percent.Value });
             }

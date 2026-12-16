@@ -12,7 +12,7 @@ using ZstdSharp.Unsafe;
 
 namespace DesktopWidgets.Limits.Platform;
 
-public sealed class ClaudeDesktopDuetReader : IClaudeDuetReader
+public sealed partial class ClaudeDesktopDuetReader : IClaudeDuetReader
 {
     const ulong HeaderMagic = 0xfcfb6d1ba7725c30;
     const ulong FooterMagic = 0xf4fa6f45970d41d8;
@@ -27,29 +27,58 @@ public sealed class ClaudeDesktopDuetReader : IClaudeDuetReader
 
     internal ClaudeDesktopDuetReader(Func<IEnumerable<string>> profiles) => this.profiles = profiles;
 
-    public ClaudeDuetCredit Read(DateTime now)
+    public ClaudeDuetCredit Read(DateTime now) => ReadWithStatus(now).Credit;
+
+    public ClaudeDuetReadResult ReadWithStatus(DateTime now)
     {
-        // Read the newest applicable response. A valid response with an expired or exhausted
-        // promotion must not be replaced with another entry from an older window.
-        foreach (var entry in profiles().SelectMany(Entries).OrderByDescending(file => file.LastWriteTimeUtc))
+        var scan = new Scan();
+        var entries = profiles().SelectMany(Entries).ToArray();
+        foreach (var shard in entries.Where(f => IsShard(f.Name)))
+            ReadShard(shard, scan);
+        foreach (var entry in entries.Where(f => f.Name.EndsWith("_0", StringComparison.Ordinal))
+            .OrderByDescending(file => file.LastWriteTimeUtc))
         {
+            if (entry.LastWriteTimeUtc <= scan.Latest) break;
             try
             {
                 using var file = new FileStream(entry.FullName, FileMode.Open, FileAccess.Read,
                     FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
-                byte[] body = ReadUsageBody(file);
-                if (body == null || !ClaudeDuetCredit.TryRead(Decode(body), out var credit)) continue;
-                if (credit?.ResetsAt?.ToUniversalTime() <= now.ToUniversalTime()
-                    || credit?.EndsAt?.ToUniversalTime() <= now.ToUniversalTime()) return null;
-                return credit;
+                if (scan.Consider(entry.LastWriteTimeUtc, ReadUsageBody(file))) break;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
-                or ZstdException or InvalidOperationException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // A concurrent replacement or an invalid cache entry is a cache miss.
+                // A legacy file may be unrelated or concurrently replaced.
             }
         }
-        return null;
+        var credit = scan.Credit?.IsExpired(now) == true ? null : scan.Credit;
+        if (scan.Latest != default && (credit != null || !scan.Locked))
+            return new(credit);
+        return new(null, CacheLocked: scan.Locked, CacheRead: scan.Readable && !scan.Locked);
+    }
+
+    // Keep only the newest decoded usage response across all profiles and formats.
+    // An explicit negative response also supersedes earlier credits.
+    sealed class Scan
+    {
+        public DateTime Latest;
+        public ClaudeDuetCredit Credit;
+        public bool Locked, Readable;
+
+        public bool Consider(DateTime time, byte[] body)
+        {
+            if (body == null) return false;
+            try
+            {
+                if (Json.Obj(Decode(body)) is not { } usage) return false;
+                ClaudeDuetCredit.TryRead(usage, out Credit);
+                Latest = time;
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or ZstdException or InvalidOperationException)
+            {
+                return false;
+            }
+        }
     }
 
     static IEnumerable<string> DesktopProfiles()
@@ -77,8 +106,9 @@ public sealed class ClaudeDesktopDuetReader : IClaudeDuetReader
     {
         try
         {
-            return new DirectoryInfo(Path.Combine(profile, "Cache", "Cache_Data")).GetFiles("*_0",
-                new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint });
+            return new DirectoryInfo(Path.Combine(profile, "Cache", "Cache_Data")).GetFiles("*",
+                new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint })
+                .Where(f => IsShard(f.Name) || f.Name.EndsWith("_0", StringComparison.Ordinal)).ToArray();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Array.Empty<FileInfo>(); }
     }
@@ -119,6 +149,7 @@ public sealed class ClaudeDesktopDuetReader : IClaudeDuetReader
 
     static bool IsUsageKey(string key)
     {
+        if (string.IsNullOrEmpty(key) || key.Any(char.IsControl) || key.Contains('\uFFFD')) return false;
         // Chromium can prefix the URL with network partition information.
         ReadOnlySpan<char> urlKey = key;
         if (urlKey.Length > 2 && urlKey[0] is '0' or '1' && urlKey[1] == '/')
@@ -134,10 +165,14 @@ public sealed class ClaudeDesktopDuetReader : IClaudeDuetReader
             if (separator < 0) return false;
             urlKey = urlKey[(separator + 1)..];
         }
-        if (!urlKey.StartsWith("https://claude.ai/api/organizations/", StringComparison.Ordinal)
+        if (urlKey.Contains(' ') || urlKey.Contains('\\') || urlKey.Contains('#')
+            || !urlKey.StartsWith("https://claude.ai/api/organizations/", StringComparison.Ordinal)
             || !Uri.TryCreate(urlKey.ToString(), UriKind.Absolute, out var url)) return false;
         string[] path = url.AbsolutePath.Split('/');
-        return path.Length >= 5 && path[1] == "api" && path[2] == "organizations" && Guid.TryParseExact(path[3], "D", out _)
+        int query = urlKey.IndexOf('?');
+        var rawPath = query < 0 ? urlKey : urlKey[..query];
+        return path.Length == 5 && rawPath.SequenceEqual("https://claude.ai" + url.AbsolutePath)
+            && path[1] == "api" && path[2] == "organizations" && Guid.TryParseExact(path[3], "D", out _)
             && (path[4] == "usage" || path[4].StartsWith("usage_", StringComparison.Ordinal)
                 || path[4].StartsWith("usage-", StringComparison.Ordinal));
     }

@@ -20,15 +20,17 @@ namespace DesktopWidgets.Limits.Core.Claude
         readonly ILog log;
         readonly Func<DateTime> utcNow;
         readonly IClaudeDuetReader duetReader;
+        readonly IClaudeDuetCache duetCache;
 
         public ClaudeCollector(IProcessRunner runner, IAppPaths paths, ILog log, Func<DateTime> utcNow = null,
-            IClaudeDuetReader duetReader = null)
+            IClaudeDuetReader duetReader = null, IClaudeDuetCache duetCache = null)
         {
             this.runner = runner;
             this.paths = paths;
             this.log = log;
             this.utcNow = utcNow ?? (() => DateTime.UtcNow);
             this.duetReader = duetReader;
+            this.duetCache = duetCache;
         }
 
         public int AuthQueries { get; private set; }
@@ -46,16 +48,24 @@ namespace DesktopWidgets.Limits.Core.Claude
         {
             if (snap.Status is not (SvcStatus.Ok or SvcStatus.Fixture)) return;
             if (hasCliDuetRecord)
-                ClaudeParser.AddDuet(snap, cliDuet, utcNow());
-            else if (svc.AllowDesktopSession && duetReader != null)
             {
-                try
-                {
-                    DateTime now = utcNow();
-                    ClaudeParser.AddDuet(snap, duetReader.Read(now), now);
-                }
-                catch (Exception ex) { log.Write("claude desktop duet: " + ex.GetType().Name); }
+                ClaudeParser.AddDuet(snap, cliDuet, utcNow());
+                return;
             }
+            if (!svc.AllowDesktopSession || duetReader == null) return;
+            try
+            {
+                DateTime now = utcNow();
+                var result = duetReader.ReadWithStatus(now);
+                var credit = result.Credit;
+                DateTime? savedAt = null;
+                if (result.CacheLocked && credit == null)
+                    credit = duetCache?.Restore(now, out savedAt);
+                else if (result.CacheRead)
+                    duetCache?.Update(credit, now);
+                ClaudeParser.AddDuet(snap, credit, now, savedAt);
+            }
+            catch (Exception ex) { log.Write("claude duet: " + ex.GetType().Name); }
         }
 
         static ServiceSnapshot NewSnap(ServiceConfig svc, long generation)
@@ -81,6 +91,8 @@ namespace DesktopWidgets.Limits.Core.Claude
 
             object data = ReadUsage(exe, timeoutMs, svc.MaxProcesses, out string guError);
             bool hasCliDuetRecord = ClaudeDuetCredit.TryRead(data, out var cliDuet);
+            // An explicit CLI record also supersedes the saved credit when subscription windows are missing.
+            if (hasCliDuetRecord) duetCache?.Update(cliDuet, utcNow());
             if (data != null && ClaudeParser.FillSubscriptionFromUsage(snap, data, utcNow().ToLocalTime()))
             {
                 ApplyVerifiedCliTimestamp(snap, data, exe);

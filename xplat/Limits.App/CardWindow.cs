@@ -5,9 +5,9 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
-using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Shapes;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -624,16 +624,16 @@ namespace DesktopWidgets.Limits.App
                 {
                     IsChecked = card.ExpandedDetails.Contains(key),
                     Padding = new Thickness(0), Margin = new Thickness(5, 0, 0, 0),
-                    MinWidth = 0, MinHeight = 0, Width = 22, Height = 20,
-                    BorderThickness = new Thickness(0), Background = Brushes.Transparent, Foreground = palette.Muted,
-                    HorizontalContentAlignment = HorizontalAlignment.Center,
-                    VerticalContentAlignment = VerticalAlignment.Center
+                    MinWidth = 0, MinHeight = 0, Width = 22, Height = 18,
+                    CornerRadius = new CornerRadius(5), BorderThickness = new Thickness(1),
+                    VerticalAlignment = VerticalAlignment.Center, FocusAdorner = null,
+                    Cursor = new Cursor(StandardCursorType.Hand)
                 };
                 StyleDisclosure(disclosure);
                 void UpdateDisclosure()
                 {
                     details.IsVisible = disclosure.IsChecked == true;
-                    disclosure.Content = details.IsVisible ? "⌃" : "⌄";
+                    ToolTip.SetTip(disclosure, details.IsVisible ? "Свернуть разбивку" : "Показать разбивку");
                     AutomationProperties.SetName(disclosure,
                         (details.IsVisible ? "Свернуть: " : "Показать разбивку: ") + bar.Label);
                 }
@@ -739,33 +739,76 @@ namespace DesktopWidgets.Limits.App
 
         static string PartLabel(ExtraPart part) => (part.Name ?? part.Key) + " " + Fmt.Percent(part.Percent);
 
-        // Calm chevron in card colors. FluentTheme paints :checked and :pressed with the system accent.
-        // Its state styles target the template presenter, so a local Background would not hold.
         void StyleDisclosure(ToggleButton button)
         {
+            var colors = palette;
             button.Classes.Add("details-toggle");
-            // Combined states are chained pseudo-classes (.Class(":checked").Class(":pointerover")); a single ":checked:pointerover" would never match.
-            void State(IBrush background, IBrush foreground, params string[] pseudos)
+            // The card owns the surface and glyphs so FluentTheme cannot paint its accent into the button.
+            button.Template = new FuncControlTemplate<ToggleButton>((owner, names) =>
             {
-                var selector = new Style(x =>
+                // Geometry belongs to the Avalonia thread that builds this template.
+                Path Chevron(string name, string data) => new Path
                 {
-                    var target = x.OfType<ToggleButton>().Class("details-toggle");
-                    foreach (var pseudo in pseudos) target = target.Class(pseudo);
-                    return target.Template().OfType<ContentPresenter>().Name("PART_ContentPresenter");
+                    Name = name, Data = Geometry.Parse(data), Stroke = colors.Text2,
+                    StrokeThickness = 1.6, StrokeLineCap = PenLineCap.Round, StrokeJoin = PenLineJoin.Round
+                }.RegisterInNameScope(names);
+
+                var glyph = new Panel
+                {
+                    Name = "Glyph", Width = 12, Height = 8, IsHitTestVisible = false,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                    Children =
+                    {
+                        Chevron("ChevronDown", "M 2,2 L 6,6 10,2"),
+                        Chevron("ChevronUp", "M 2,6 L 6,2 10,6")
+                    }
+                }.RegisterInNameScope(names);
+                return new Border
+                {
+                    Name = "Face", CornerRadius = owner.CornerRadius,
+                    BorderThickness = owner.BorderThickness, Child = glyph
+                }.RegisterInNameScope(names);
+            });
+
+            Selector Disclosure(Selector selector) => selector.OfType<ToggleButton>().Class("details-toggle");
+            Selector Face(Selector selector) => selector.Template().OfType<Border>().Name("Face");
+            void FaceState(Func<Selector, Selector> state, IBrush background, IBrush border, BoxShadows shadow)
+            {
+                button.Styles.Add(new Style(x => Face(state(Disclosure(x))))
+                {
+                    Setters =
+                    {
+                        new Setter(Border.BackgroundProperty, background),
+                        new Setter(Border.BorderBrushProperty, border),
+                        new Setter(Border.BoxShadowProperty, shadow)
+                    }
                 });
-                selector.Setters.Add(new Setter(ContentPresenter.BackgroundProperty, background));
-                selector.Setters.Add(new Setter(ContentPresenter.BorderBrushProperty, Brushes.Transparent));
-                selector.Setters.Add(new Setter(ContentPresenter.ForegroundProperty, foreground));
-                button.Styles.Add(selector);
             }
-            IBrush hover = palette.Chip;
-            IBrush down = Tint(palette.Muted, 0x38);
-            State(Brushes.Transparent, palette.Muted);
-            State(Brushes.Transparent, palette.Text2, ":checked");
-            State(hover, palette.Text, ":pointerover");
-            State(hover, palette.Text, ":checked", ":pointerover");
-            State(down, palette.Text, ":pressed");
-            State(down, palette.Text, ":checked", ":pressed");
+
+            FaceState(x => x, colors.DisclosureIdle, colors.DisclosureBorder, colors.DisclosureShadow);
+            FaceState(x => x.Class(":pointerover"), colors.DisclosureHover, colors.DisclosureBorder, colors.DisclosureShadow);
+            FaceState(x => x.Class(":checked"), colors.DisclosureChecked, colors.DisclosureActiveBorder, colors.DisclosureInsetShadow);
+            FaceState(x => x.Class(":checked").Class(":pointerover"),
+                colors.DisclosureCheckedHover, colors.DisclosureActiveBorder, colors.DisclosureShadow);
+            FaceState(x => x.Class(":pressed"), colors.DisclosurePressed, colors.DisclosureActiveBorder, colors.DisclosureInsetShadow);
+            FaceState(x => x.Class(":checked").Class(":pressed"),
+                colors.DisclosureCheckedPressed, colors.DisclosureActiveBorder, colors.DisclosureInsetShadow);
+            button.Styles.Add(new Style(x => Face(Disclosure(x).Class(":focus-visible")))
+            {
+                Setters = { new Setter(Border.BorderBrushProperty, colors.DisclosureFocusBorder) }
+            });
+            button.Styles.Add(new Style(x => Disclosure(x).Template().OfType<Path>().Name("ChevronUp"))
+            {
+                Setters = { new Setter(IsVisibleProperty, false) }
+            });
+            button.Styles.Add(new Style(x => Disclosure(x).Class(":checked").Template().OfType<Path>().Name("ChevronUp"))
+            {
+                Setters = { new Setter(IsVisibleProperty, true) }
+            });
+            button.Styles.Add(new Style(x => Disclosure(x).Class(":checked").Template().OfType<Path>().Name("ChevronDown"))
+            {
+                Setters = { new Setter(IsVisibleProperty, false) }
+            });
         }
 
         static string PartName(ExtraPart part) => string.IsNullOrEmpty(part.Name) ? part.Key : part.Name;
@@ -993,6 +1036,9 @@ namespace DesktopWidgets.Limits.App
             public readonly Color Surface;
             public readonly IBrush Text, Text2, Muted, Track, Chip, ChipText, Border, Ok, Warn, Bad, Info;
             public readonly BoxShadows Shadow;
+            public readonly IBrush DisclosureIdle, DisclosureHover, DisclosurePressed, DisclosureChecked,
+                DisclosureCheckedHover, DisclosureCheckedPressed, DisclosureBorder, DisclosureActiveBorder, DisclosureFocusBorder;
+            public readonly BoxShadows DisclosureShadow, DisclosureInsetShadow;
 
             public Palette(bool dark)
             {
@@ -1009,6 +1055,28 @@ namespace DesktopWidgets.Limits.App
                 Bad = Brush(dark ? "#FF716A" : "#D1242F");
                 Info = Brush(dark ? "#9AA6FF" : "#4F5BD5");
                 Shadow = BoxShadows.Parse(dark ? "0 2 10 0 #73000000" : "0 2 10 0 #24000000");
+
+                // The raised face uses the same neutral tones as Button.card-step.
+                DisclosureIdle = new LinearGradientBrush
+                {
+                    StartPoint = RelativePoint.TopLeft,
+                    EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+                    GradientStops = new GradientStops
+                    {
+                        new GradientStop(Color.Parse(dark ? "#30333B" : "#FFFFFF"), 0),
+                        new GradientStop(Color.Parse(dark ? "#22252B" : "#ECEEF1"), 1)
+                    }
+                };
+                DisclosureHover = Brush(dark ? "#373B44" : "#E7E9ED");
+                DisclosurePressed = Brush(dark ? "#454A54" : "#D9DCE2");
+                DisclosureChecked = Brush(dark ? "#32363F" : "#E3E6EB");
+                DisclosureCheckedHover = Brush(dark ? "#3C414B" : "#DEE2E8");
+                DisclosureCheckedPressed = Brush(dark ? "#494F5A" : "#D4D8DF");
+                DisclosureBorder = Brush(dark ? "#2EFFFFFF" : "#26000000");
+                DisclosureActiveBorder = Brush(dark ? "#47FFFFFF" : "#38000000");
+                DisclosureFocusBorder = Brush(dark ? "#8AFFFFFF" : "#8A000000");
+                DisclosureShadow = BoxShadows.Parse(dark ? "0 1 2 0 #59000000" : "0 1 2 0 #1A000000");
+                DisclosureInsetShadow = BoxShadows.Parse(dark ? "inset 0 1 2 0 #40000000" : "inset 0 1 2 0 #16000000");
             }
         }
     }

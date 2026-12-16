@@ -10,6 +10,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
+using Avalonia.Input;
 using Avalonia.Themes.Fluent;
 using Avalonia.VisualTree;
 using Avalonia.Layout;
@@ -20,6 +21,8 @@ using DesktopWidgets.Limits.App;
 using DesktopWidgets.Limits.Core;
 using DesktopWidgets.Limits.Core.Claude;
 using Xunit;
+using ChevronPath = Avalonia.Controls.Shapes.Path;
+using Rect = Avalonia.Rect;
 
 namespace DesktopWidgets.Limits.Tests;
 
@@ -56,13 +59,27 @@ public class ClaudeCardTests
                         b => AutomationProperties.GetAutomationId(b) == "Limits.DetailsTree.claude." + key);
 
                     var week = Toggle("week-products");
-                    Assert.Equal("⌄", week.Content);
-                    Assert.Contains("details-toggle", week.Classes); // calm card palette instead of the FluentTheme accent
-                    Assert.NotEmpty(week.Styles);
+                    var duet = Toggle("duet");
+                    string Label(string key) => Assert.Single(snapshot.Bars, bar => bar.DetailsKey == key).Label;
+                    void AssertDisclosure(ToggleButton button, string key, bool expanded)
+                    {
+                        Assert.Equal(expanded, button.IsChecked);
+                        Assert.Null(button.Content);
+                        Assert.Contains("details-toggle", button.Classes);
+                        Assert.Equal(StandardCursorType.Hand.ToString(), button.Cursor?.ToString());
+                        Assert.Equal("Limits.Details.claude." + key, AutomationProperties.GetAutomationId(button));
+                        Assert.Equal((expanded ? "Свернуть: " : "Показать разбивку: ") + Label(key),
+                            AutomationProperties.GetName(button));
+                        Assert.Equal(expanded ? "Свернуть разбивку" : "Показать разбивку", ToolTip.GetTip(button));
+                    }
+
+                    AssertDisclosure(week, "week-products", false);
+                    AssertDisclosure(duet, "duet", false);
                     Assert.False(Tree("week-products").IsVisible);
                     Assert.False(Tree("duet").IsVisible);
                     week.IsChecked = true;
-                    Assert.Equal("⌃", week.Content);
+                    AssertDisclosure(week, "week-products", true);
+                    AssertDisclosure(duet, "duet", false);
                     Assert.True(Tree("week-products").IsVisible);
                     Assert.False(Tree("duet").IsVisible);
                     AssertVerticalTree(Tree("week-products"), "Чаты", Fmt.Percent(50));
@@ -70,12 +87,14 @@ public class ClaudeCardTests
 
                     window.ApplyAppearance(true); // rebuilds card rows through the same RefreshCards as the timer
                     Assert.NotSame(week, Toggle("week-products"));
-                    Assert.True(Toggle("week-products").IsChecked);
+                    AssertDisclosure(Toggle("week-products"), "week-products", true);
                     Assert.True(Tree("week-products").IsVisible);
-                    Assert.False(Toggle("duet").IsChecked);
+                    AssertDisclosure(Toggle("duet"), "duet", false);
                     Toggle("duet").IsChecked = true;
                     Toggle("week-products").IsChecked = false;
                     window.ApplyAppearance(false);
+                    AssertDisclosure(Toggle("week-products"), "week-products", false);
+                    AssertDisclosure(Toggle("duet"), "duet", true);
                     Assert.False(Tree("week-products").IsVisible);
                     Assert.True(Tree("duet").IsVisible);
                     Assert.Contains(window.GetLogicalDescendants().OfType<TextBlock>(),
@@ -89,23 +108,6 @@ public class ClaudeCardTests
             // Dispatch can complete on the Avalonia thread. Dispose joins that thread.
             if (session != null) await Task.Run(session.Dispose, CancellationToken.None);
             root.Delete(recursive: true);
-        }
-    }
-
-    // A plain :pointerover style also matches a checked button, so colors alone cannot reveal a broken combined selector.
-    static void AssertCombinedStateStyleMatches(ToggleButton chevron, ContentPresenter presenter, string combined)
-    {
-        var styles = chevron.Styles.OfType<Style>()
-            .Where(s => s.Selector?.ToString()?.Contains(combined, StringComparison.Ordinal) == true).ToArray();
-        Assert.NotEmpty(styles);
-        // Selector.Match is internal in Avalonia, so it is called through reflection with its optional arguments.
-        var match = typeof(Selector).GetMethod("Match", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
-        Assert.NotNull(match);
-        foreach (var style in styles)
-        {
-            object result = match.Invoke(style.Selector, [presenter, style, false]);
-            var isMatch = result.GetType().GetProperty("IsMatch").GetValue(result);
-            Assert.True((bool)isMatch, combined + " selector must match the live presenter");
         }
     }
 
@@ -218,8 +220,10 @@ public class ClaudeCardTests
         }
     }
 
-    [Fact]
-    public async Task PaintsDisclosureChevronPresenterWithCalmPaletteUnderFluentTheme()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PaintsCenteredDisclosureButtonWithCardPaletteUnderFluentTheme(bool dark)
     {
         var root = Directory.CreateTempSubdirectory("limits-headless-");
         HeadlessUnitTestSession session = null;
@@ -228,60 +232,116 @@ public class ClaudeCardTests
             session = HeadlessUnitTestSession.StartNew(typeof(HeadlessFluentApp));
             await session.Dispatch(() =>
             {
+                Application.Current.RequestedThemeVariant = dark ? ThemeVariant.Light : ThemeVariant.Dark;
                 var state = new StateStore(root.FullName) { Compact = true };
                 var config = ServiceConfig.ClaudeDefaults();
                 var window = new CardWindow(state, [config]);
                 try
                 {
+                    window.ApplyAppearance(dark);
                     var snapshot = new ServiceSnapshot { Id = config.Id, Status = SvcStatus.Ok };
                     Assert.True(ClaudeParser.FillFromUsage(snapshot, Json.Parse("""
                         {"rate_limits":{"five_hour":null,"seven_day":{"utilization":40},
                         "seven_day_breakdown":{"rows":[{"key":"chat","percent":20}]}}}
                         """), DateTime.Now));
                     window.Render(snapshot);
-                    // No window.Show(): layout would touch static Geometry instances owned by another headless session thread.
-                    // Applying the chevron template alone is enough to build PART_ContentPresenter and match theme and card styles.
-
-                    var chevron = Assert.Single(window.GetLogicalDescendants().OfType<ToggleButton>(),
+                    // Measure just the disclosure; the card's unrelated icons share Geometry across headless sessions.
+                    var button = Assert.Single(window.GetLogicalDescendants().OfType<ToggleButton>(),
                         b => AutomationProperties.GetAutomationId(b) == "Limits.Details.claude.week-products");
-                    chevron.ApplyTemplate();
-                    var presenter = Assert.Single(chevron.GetVisualDescendants().OfType<ContentPresenter>(),
-                        p => p.Name == "PART_ContentPresenter");
+                    button.ApplyTemplate();
+                    var visuals = button.GetVisualDescendants().ToArray();
+                    var face = Assert.Single(visuals.OfType<Border>(), b => b.Name == "Face");
+                    var glyph = Assert.IsType<Panel>(face.Child);
+                    Assert.Equal("Glyph", glyph.Name);
+                    var down = Assert.Single(glyph.Children.OfType<ChevronPath>(), p => p.Name == "ChevronDown");
+                    var up = Assert.Single(glyph.Children.OfType<ChevronPath>(), p => p.Name == "ChevronUp");
+                    Assert.Empty(visuals.OfType<ContentPresenter>());
                     Assert.True(Application.Current.TryGetResource("SystemAccentColor", window.ActualThemeVariant, out var accentValue));
                     var accent = Assert.IsType<Color>(accentValue);
 
-                    Color Background()
+                    void AssertColor(IBrush brush, string light, string darkColor)
                     {
-                        var brush = Assert.IsAssignableFrom<ISolidColorBrush>(presenter.Background);
-                        return brush.Color;
+                        var color = Assert.IsAssignableFrom<ISolidColorBrush>(brush).Color;
+                        Assert.Equal(Color.Parse(dark ? darkColor : light), color);
+                        Assert.NotEqual(accent, color);
                     }
-                    void Set(string pseudo, bool on) => ((IPseudoClasses)chevron.Classes).Set(pseudo, on);
 
-                    var idle = Background();
-                    Assert.Equal(0, idle.A); // flat chevron, no fill
-                    Set(":pointerover", true);
-                    var hover = Background();
-                    Assert.NotEqual(0, hover.A);
-                    Assert.NotEqual(accent, hover);
-                    Set(":pointerover", false);
-                    Set(":pressed", true);
-                    var pressed = Background();
-                    Assert.NotEqual(0, pressed.A);
-                    Assert.NotEqual(accent, pressed);
-                    Set(":pressed", false);
+                    void AssertFace(string light, string darkColor, bool activeBorder, BoxShadows shadow)
+                    {
+                        AssertColor(face.Background, light, darkColor);
+                        AssertColor(face.BorderBrush, activeBorder ? "#38000000" : "#26000000",
+                            activeBorder ? "#47FFFFFF" : "#2EFFFFFF");
+                        Assert.Equal(shadow, face.BoxShadow);
+                    }
 
-                    chevron.IsChecked = true;
-                    Assert.Equal(0, Background().A); // checked is not accent-filled
+                    void Set(string pseudo, bool on) => ((IPseudoClasses)button.Classes).Set(pseudo, on);
+                    void AssertLayout()
+                    {
+                        button.Measure(new Size(40, 24));
+                        button.Arrange(new Rect(0, 0, 22, 18));
+                        Assert.Equal(new Size(22, 18), face.Bounds.Size);
+                        Assert.Equal(new Size(12, 8), glyph.Bounds.Size);
+                        Assert.Equal(new Rect(face.Bounds.Size).Center, glyph.TranslatePoint(new Rect(glyph.Bounds.Size).Center, face));
+                    }
+
+                    Assert.Equal(new Thickness(1), face.BorderThickness);
+                    Assert.Equal(new CornerRadius(5), face.CornerRadius);
+                    Assert.Null(button.FocusAdorner);
+                    foreach (var path in new[] { down, up })
+                    {
+                        Assert.NotNull(path.Data);
+                        Assert.Equal(1.6, path.StrokeThickness);
+                        Assert.Equal(PenLineCap.Round, path.StrokeLineCap);
+                        Assert.Equal(PenLineJoin.Round, path.StrokeJoin);
+                        AssertColor(path.Stroke, "#3E434B", "#C4C8CF");
+                    }
+                    Assert.True(down.IsVisible);
+                    Assert.False(up.IsVisible);
+                    AssertLayout();
+
+                    var raised = BoxShadows.Parse(dark ? "0 1 2 0 #59000000" : "0 1 2 0 #1A000000");
+                    var inset = BoxShadows.Parse(dark ? "inset 0 1 2 0 #40000000" : "inset 0 1 2 0 #16000000");
+                    var idle = Assert.IsType<LinearGradientBrush>(face.Background);
+                    Assert.Equal(RelativePoint.TopLeft, idle.StartPoint);
+                    Assert.Equal(new RelativePoint(0, 1, RelativeUnit.Relative), idle.EndPoint);
+                    Assert.Equal(dark ? [Color.Parse("#30333B"), Color.Parse("#22252B")]
+                        : [Color.Parse("#FFFFFF"), Color.Parse("#ECEEF1")], idle.GradientStops.Select(s => s.Color).ToArray());
+                    Assert.DoesNotContain(idle.GradientStops, stop => stop.Color == accent);
+                    AssertColor(face.BorderBrush, "#26000000", "#2EFFFFFF");
+                    Assert.Equal(raised, face.BoxShadow);
+                    Set(":focus-visible", true);
+                    AssertColor(face.BorderBrush, "#8A000000", "#8AFFFFFF");
+                    Assert.Same(idle, face.Background);
+                    Assert.Equal(raised, face.BoxShadow);
+                    Set(":focus-visible", false);
+
                     Set(":pointerover", true);
-                    Assert.Equal(hover, Background());
-                    AssertCombinedStateStyleMatches(chevron, presenter, ":checked:pointerover"); // chained pseudo-classes, not one ":checked:pointerover" class
-                    Set(":pointerover", false);
+                    AssertFace("#E7E9ED", "#373B44", false, raised);
                     Set(":pressed", true);
-                    Assert.Equal(pressed, Background());
-                    AssertCombinedStateStyleMatches(chevron, presenter, ":checked:pressed");
+                    AssertFace("#D9DCE2", "#454A54", true, inset);
                     Set(":pressed", false);
-                    Assert.Equal(0, Background().A);
-                    Assert.NotEqual(accent, Background());
+                    Set(":pointerover", false);
+
+                    button.IsChecked = true;
+                    Assert.False(down.IsVisible);
+                    Assert.True(up.IsVisible);
+                    AssertLayout();
+                    AssertFace("#E3E6EB", "#32363F", true, inset);
+                    Set(":pointerover", true);
+                    AssertFace("#DEE2E8", "#3C414B", true, raised);
+                    Set(":pressed", true);
+                    AssertFace("#D4D8DF", "#494F5A", true, inset);
+                    Set(":focus-visible", true);
+                    AssertColor(face.BorderBrush, "#8A000000", "#8AFFFFFF");
+                    AssertColor(face.Background, "#D4D8DF", "#494F5A");
+                    Assert.Equal(inset, face.BoxShadow);
+                    Set(":focus-visible", false);
+                    Set(":pressed", false);
+                    Set(":pointerover", false);
+                    button.IsChecked = false;
+                    Assert.True(down.IsVisible);
+                    Assert.False(up.IsVisible);
+                    Assert.Same(idle, face.Background);
                 }
                 finally { window.Close(); }
             }, TestContext.Current.CancellationToken);

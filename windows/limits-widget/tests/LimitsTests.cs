@@ -237,6 +237,13 @@ namespace LimitsWidget
             Check(breakdown != null && breakdown.Parts != null && breakdown.Parts.Select(p => p.Key).SequenceEqual(new[] { "claude_code", "chat" })
                 && breakdown.Parts.Select(p => p.Percent).SequenceEqual(new[] { 80.0, 20.0 }), "weekly extra shows only allowlisted product shares");
             Check(breakdown != null && breakdown.ExpiresAt == week.ResetsAt, "weekly extra expires at the weekly reset");
+            File.WriteAllText(Path.Combine(fx, "claude-get-usage.json"),
+                "{\"rate_limits\":{\"seven_day\":{\"utilization\":5},\"seven_day_breakdown\":{\"rows\":["
+                + "{\"key\":\"claude_code\",\"percent\":100,\"percent_of_limit\":5},{\"key\":\"chat\",\"percent\":10,\"percent_of_limit\":0}]}}}");
+            snapshot = new ClaudeProvider().Collect(Ctx(new Config(), "claude", fx));
+            breakdown = snapshot.Extras.SingleOrDefault(e => e.Label == "Неделя по продуктам");
+            Check(breakdown != null && breakdown.Parts.Count == 1 && breakdown.Parts[0].Percent == 5,
+                "weekly extra prefers percent of limit and does not replace zero with a share of spend");
         }
 
         static void KimiRatios()
