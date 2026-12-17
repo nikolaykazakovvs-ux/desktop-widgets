@@ -330,7 +330,9 @@ namespace DesktopWidgets.Limits.Tests
             try
             {
                 string temp = Path.Combine(root.FullName, "last-good-claude-duet.json." + Guid.NewGuid().ToString("N") + ".tmp");
-                File.WriteAllText(temp, "orphan");
+                // Create it the way ClaudeDuetCache does. A plain File.WriteAllText from an elevated Windows process
+                // is owned by the Administrators group, and cleanup deliberately removes only the user's own temps.
+                using (var file = PrivateFile.CreateNew(temp)) file.Write("orphan"u8);
                 File.SetLastWriteTimeUtc(temp, DateTime.UtcNow.AddDays(-2));
                 _ = new StateStore(root.FullName);
                 Assert.False(File.Exists(temp));
