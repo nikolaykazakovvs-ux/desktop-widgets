@@ -177,10 +177,12 @@ namespace DesktopWidgets.Limits.Providers
                     case "claude_code": name = "Claude Code"; break;
                     case "chat": name = "Чаты"; break;
                     case "cowork": name = "Cowork"; break;
+                    case "claude_duet": name = "Claude Duet"; break;
                     case "other": name = "Прочее"; break;
                     default: continue;
                 }
-                double? percent = NonNegative(Json.Get(row, "percent"));
+                object limitShare = Json.Get(row, "percent_of_limit");
+                double? percent = limitShare != null ? NonNegative(limitShare) : NonNegative(Json.Get(row, "percent"));
                 if (percent > 0 && percent <= 100 && !parts.Any(p => p.Key == key))
                     parts.Add(new ExtraPart { Key = key, Name = name, Percent = percent.Value });
             }

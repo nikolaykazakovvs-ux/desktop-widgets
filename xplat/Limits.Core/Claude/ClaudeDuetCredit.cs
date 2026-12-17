@@ -16,6 +16,9 @@ public sealed record ClaudeDuetCredit(ClaudeDuetState State, double Used, double
     static readonly string[] LegacyPromotionKeys = ["kumquat_keel", "amber_ladder", "tangelo"];
     static readonly string[] PromotionIdentityFields = ["key", "id", "type", "name", "display_name", "promotion", "promotion_id", "promo_id", "promo_key"];
 
+    public bool IsExpired(DateTime now) => EndsAt?.ToUniversalTime() <= now.ToUniversalTime()
+        || ResetsAt?.ToUniversalTime() <= now.ToUniversalTime();
+
     // True also for an explicit inactive or invalid record, so the CLI remains authoritative.
     public static bool TryRead(object response, out ClaudeDuetCredit credit)
     {
@@ -93,7 +96,7 @@ public sealed record ClaudeDuetCredit(ClaudeDuetState State, double Used, double
                 "check_ins" or "checkins" or "check-ins" => ClaudeDuetCategory.CheckIns,
                 _ => null
             };
-            var percent = Percent(row, "percent") ?? Percent(row, "utilization");
+            var percent = Percent(row, "percent_of_limit") ?? Percent(row, "percent") ?? Percent(row, "utilization");
             if (category.HasValue && percent.HasValue && !parts.Any(p => p.Category == category))
                 parts.Add(new ClaudeDuetPart(category.Value, percent.Value));
         }
@@ -107,4 +110,13 @@ public sealed record ClaudeDuetCredit(ClaudeDuetState State, double Used, double
 public interface IClaudeDuetReader
 {
     ClaudeDuetCredit Read(DateTime now);
+    ClaudeDuetReadResult ReadWithStatus(DateTime now) => new(Read(now));
+}
+
+public readonly record struct ClaudeDuetReadResult(ClaudeDuetCredit Credit, bool CacheLocked = false, bool CacheRead = true);
+
+public interface IClaudeDuetCache
+{
+    void Update(ClaudeDuetCredit credit, DateTime now);
+    ClaudeDuetCredit Restore(DateTime now, out DateTime? savedAt);
 }

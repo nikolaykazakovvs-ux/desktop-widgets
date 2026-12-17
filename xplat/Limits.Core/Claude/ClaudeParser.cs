@@ -59,9 +59,9 @@ namespace DesktopWidgets.Limits.Core.Claude
             return true;
         }
 
-        internal static void AddDuet(ServiceSnapshot snap, ClaudeDuetCredit credit, DateTime now)
+        internal static void AddDuet(ServiceSnapshot snap, ClaudeDuetCredit credit, DateTime now, DateTime? savedAt = null)
         {
-            if (credit == null || credit.EndsAt?.ToUniversalTime() <= now.ToUniversalTime()) return;
+            if (credit == null || credit.IsExpired(now)) return;
             string note = credit.State switch
             {
                 ClaudeDuetState.RunningLow => "кредит заканчивается",
@@ -74,7 +74,8 @@ namespace DesktopWidgets.Limits.Core.Claude
                 Chip = "Duet", Label = "Промо-кредит", DetailsKey = "duet", Informational = true,
                 Value = CreditStats.Money(credit.Used) + " / " + CreditStats.Money(credit.Limit),
                 Used = credit.Utilization, ResetsAt = credit.ResetsAt, ExpiresAt = credit.EndsAt, Note = note,
-                Tip = "Claude Duet · остаток " + CreditStats.Money(credit.Remaining),
+                Tip = "Claude Duet · остаток " + CreditStats.Money(credit.Remaining)
+                    + (savedAt.HasValue ? $" · локальный снимок от {savedAt.Value.ToLocalTime():dd.MM.yyyy HH:mm:ss}" : ""),
                 Parts = credit.Parts.Select(p => new ExtraPart
                 {
                     Key = p.Category.ToString(), Percent = p.Percent,

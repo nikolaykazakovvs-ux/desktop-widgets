@@ -23,6 +23,72 @@ public class ClaudeDesktopDuetReaderTests
         """;
     static readonly DateTime Now = new(2026, 12, 13, 12, 0, 0, DateTimeKind.Utc);
 
+    [Fact]
+    public void OrdersSqlWalShardsAndLegacyProfilesByUsageTimeAndRejectsCorruption()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            string first = Path.Combine(root.FullName, "one"), second = Path.Combine(root.FullName, "two");
+            string key = "1/0/" + UsageUrl;
+            byte[] Body(int used) => Encode("{\"maple_sundial\":" + Promotion.Replace("154.84", used.ToString()) + "}", "zstd");
+            var reader = new ClaudeDesktopDuetReader(() => [first, second]);
+            var newer = Now.AddMinutes(1);
+            byte[] bad = Body(99);
+            string wal = ClaudeSqlFixture.Write(first, 1,
+                ClaudeSqlFixture.Row(1, Now, key, Body(42))
+                + ClaudeSqlFixture.Row(2, newer, "", bad)
+                + ClaudeSqlFixture.Row(3, newer, key.Replace("claude.ai/", "claude.ai.example/"), bad)
+                + ClaudeSqlFixture.Row(4, newer, key, bad, gap: 1)
+                + ClaudeSqlFixture.Row(5, newer, key, bad, gap: -1)
+                + ClaudeSqlFixture.Row(6, newer, key, bad, doomed: 1)
+                + ClaudeSqlFixture.Row(7, newer, key.Replace("/usage", "/usage/extra"), bad)
+                + ClaudeSqlFixture.Row(8, newer, key, bad) + "UPDATE resources SET cache_key=cache_key||char(0)||'bad' WHERE res_id=8;"
+                + ClaudeSqlFixture.Row(9, newer, key, bad) + "UPDATE blobs SET end=end+1 WHERE res_id=9 AND start>0;",
+                wal: true);
+            ClaudeSqlFixture.Write(first, 0, ClaudeSqlFixture.Row(1, Now.AddMinutes(-2), key, Body(2)));
+            ClaudeSqlFixture.Write(second, 12, ClaudeSqlFixture.Row(1, Now.AddMinutes(-1), key, Body(3)));
+            string legacy = Path.Combine(second, "Cache", "Cache_Data", "0000000000000001_0");
+            WriteEntry(legacy, key, Body(4));
+            File.SetLastWriteTimeUtc(legacy, Now.AddSeconds(-30));
+            byte[] before = File.ReadAllBytes(wal + "-wal");
+            Assert.Equal(42, reader.Read(Now)?.Used);
+            Assert.Equal(before, File.ReadAllBytes(wal + "-wal"));
+            Assert.False(File.Exists(wal + "-shm"));
+            File.SetLastWriteTimeUtc(legacy, newer);
+            Assert.Equal(4, reader.Read(Now)?.Used);
+            File.Delete(wal + "-wal");
+            File.SetLastWriteTimeUtc(legacy, Now.AddMinutes(-3));
+            Assert.Equal(3, reader.Read(Now)?.Used);
+            ClaudeSqlFixture.Write(first, 2, ClaudeSqlFixture.Row(1, newer, key, Encode("{\"promo_credits\":[]}", "gzip")));
+            Assert.Null(reader.Read(Now));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LockedSourceIsDistinctFromAnEmptyOrCorruptShard(bool lockWal)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var reader = new ClaudeDesktopDuetReader(() => [root.FullName]);
+            string file = ClaudeSqlFixture.Write(root.FullName, 0, "INSERT INTO resources VALUES(1,1,0,'');", wal: true);
+            using (File.Open(lockWal ? file + "-wal" : file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                var locked = reader.ReadWithStatus(Now);
+                Assert.True(locked.CacheLocked);
+                Assert.Null(locked.Credit);
+            }
+            Assert.Equal(new ClaudeDuetReadResult(null), reader.ReadWithStatus(Now));
+            File.WriteAllText(file, "corrupt");
+            Assert.False(reader.ReadWithStatus(Now).CacheLocked);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Theory]
     [InlineData("raw", "")]
     [InlineData("zstd", "1/0/_dk_https://claude.ai https://claude.ai ")]

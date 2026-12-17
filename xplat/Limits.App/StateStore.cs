@@ -34,7 +34,8 @@ namespace DesktopWidgets.Limits.App
             if (OperatingSystem.IsWindows()) Directory.CreateDirectory(directory);
             else Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             ConfigPath = Path.GetFullPath(Path.Combine(directory, "state.json"));
-            foreach (var name in new[] { "state.json", "last-good-codex.json", "last-good-kimi.json" })
+            foreach (var name in new[] { "state.json", "last-good-codex.json", "last-good-kimi.json",
+                DesktopWidgets.Limits.Platform.ClaudeDuetCache.FileName })
                 DesktopWidgets.Limits.Platform.PrivateFile.CleanTemps(directory, name, TimeSpan.FromDays(1));
             bool existing = File.Exists(ConfigPath);
             values = ReadDocument(ConfigPath, quarantineInvalid: true);
