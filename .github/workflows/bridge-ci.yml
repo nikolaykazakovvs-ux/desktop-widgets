@@ -37,7 +37,7 @@ jobs:
         include:
           - runner: windows-2025
             os_label: windows
-          - runner: macos-15
+          - runner: [self-hosted, macOS, ARM64, widgets-mac-arm64-isolated]
             os_label: macos
           - runner: ubuntu-24.04
             os_label: linux

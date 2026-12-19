@@ -73,9 +73,9 @@ jobs:
         include:
           - runner: windows-2025
             rid: win-x64
-          - runner: macos-15
+          - runner: [self-hosted, macOS, ARM64, widgets-mac-arm64-isolated]
             rid: osx-arm64
-          - runner: macos-15-intel
+          - runner: [self-hosted, macOS, X64, widgets-mac-x64-isolated]
             rid: osx-x64
     env:
       DOTNET_NOLOGO: 'true'
